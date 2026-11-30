@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 2.94';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 2.95';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -7812,14 +7812,14 @@ function _ocrNormalizeAiRows(arr){
   if(!Array.isArray(arr))return [];
   const num=function(v){ if(v==null||v==='')return ''; const n=parseFloat(String(v).replace(/,/g,'.').replace(/[^0-9.\-]/g,'')); return isNaN(n)?'':n; };
   const out=[];
-  arr.forEach(function(r){
+  arr.forEach(function(r,_idx){
     if(!r)return;
     const no=String(r.no||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
     // A 2.54: KHÔNG bỏ dòng AI để trống số cont (số in sai chuẩn / mờ) nếu dòng còn seal, pkg hoặc trọng lượng — giữ lại để người dùng đối chiếu ảnh & sửa
     if(!no&&!String(r.seal||'').trim()&&num(r.pkg)===''&&num(r.nw)===''&&num(r.gw)===''&&num(r.tare)==='')return;
     let d=String(r.date||'').trim();
     if(!/^\d{4}-\d{2}-\d{2}$/.test(d)) d=_ocrNormalizeDate(d)||'';
-    out.push({no:no,seal:String(r.seal||'').replace(/[^A-Za-z0-9\-]/g,'').toUpperCase(),pkg:num(r.pkg),nw:num(r.nw),gw:num(r.gw),tare:num(r.tare),date:d});
+    out.push({no:no,seal:String(r.seal||'').replace(/[^A-Za-z0-9\-]/g,'').toUpperCase(),pkg:num(r.pkg),nw:num(r.nw),gw:num(r.gw),tare:num(r.tare),date:d,_src:_idx});
   });
   return out;
 }
@@ -7855,6 +7855,9 @@ function _ocrContRunScan(){
       { const tp=parseInt(res&&res.data&&res.data.totalContainers,10); st.totalPrinted=(isNaN(tp)||tp<=0)?null:tp; }   // A 2.54: "TỔNG CONT" in trên ảnh (nếu có)
       // A 2.29: trọng lượng đọc từ ảnh luôn đưa vào G.W (nếu AI chỉ trả N.W thì coi đó là G.W); N.W tính lại = G.W − mức trừ
       st.rows.forEach(function(r){ if(r.gw===''&&r.nw!=='')r.gw=r.nw; r.nw=''; r.rawGw=r.gw; r.rawTare=r.tare; });
+      // A 2.95: cột AI không xác định được → để người dùng tự chọn (xem _ocrUnmappedHtml)
+      st.nwMapped=false;
+      st.unmapped=_ocrNormalizeUnmapped(res&&res.data&&res.data.unmappedColumns);
       // A 2.30: đơn vị trong ảnh (Tấn → kg ×1000)
       const _wu=String((res&&res.data&&res.data.weightUnit)||'').toLowerCase();
       st.unit=(_wu==='ton'||_wu==='t'||_wu==='tons'||_wu==='tonne')?'t':(_wu==='kg'?'kg':'');
@@ -7898,7 +7901,7 @@ function _ocrRowHtml(r,i){
   const esc=function(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');};
   const inp='font-size:13px;width:100%;box-sizing:border-box;padding:6px 8px;';
   const numInp=inp+'text-align:right;font-variant-numeric:tabular-nums;';
-  return '<tr>'
+  return '<tr'+((r._src!=null)?' data-src="'+r._src+'"':'')+'>'
     +'<td style="padding:3px;text-align:center;font-size:12px">'+(i+1)+'</td>'
     +'<td style="padding:3px 4px"><input type="text" class="ocrNo" data-i="'+i+'" value="'+esc(r.no)+'" placeholder="Cont No" oninput="_ocrContNoCheck(this)" style="'+inp+'font-weight:600;letter-spacing:.3px;'+_ocrNoBorder(r.no,r)+'"/></td>'
     +'<td style="padding:3px 4px"><input type="text" class="ocrSeal" data-i="'+i+'" value="'+esc(r.seal)+'" placeholder="Seal" style="'+inp+'"/></td>'
@@ -7923,6 +7926,7 @@ function _ocrApplyUnit(){
   st.rows.forEach(function(r){
     const cv=function(raw){ const v=parseFloat(raw); return (raw===''||raw==null||isNaN(v))?'':_ocrRoundKg(v*f); };
     r.gw=cv(r.rawGw); r.tare=cv(r.rawTare);
+    if(st.nwMapped&&r.rawNw!==''&&r.rawNw!=null)r.nw=cv(r.rawNw);   // A 2.95: N.W do người dùng chọn từ cột ảnh
   });
 }
 function _ocrContSetUnit(u){
@@ -8018,13 +8022,13 @@ function _ocrContRenderPreviewTable(){
   if(st.nwDeduct==null)st.nwDeduct=70;
   // Kết quả AI: số đọc được là G.W → N.W tính theo mức trừ mặc định (chỉ làm 1 lần khi vừa quét)
   if(st.engine==='ai'&&!st._nwAutoDone){
-    st.rows.forEach(function(r){ const gw=parseFloat(r.gw); r.nw=(!isNaN(gw)&&gw-st.nwDeduct>=0)?_ocrRoundKg(gw-st.nwDeduct):''; });
+    st.rows.forEach(function(r){ if(st.nwMapped&&r.rawNw!==''&&r.rawNw!=null)return; const gw=parseFloat(r.gw); r.nw=(!isNaN(gw)&&gw-st.nwDeduct>=0)?_ocrRoundKg(gw-st.nwDeduct):''; });
     st._nwAutoDone=true;
   }
   const modal=body.closest('.modal'); if(modal){ modal.style.maxWidth='none'; modal.style.width='min(1120px,96vw)'; }
   const rowsHtml=st.rows.map(function(r,i){ return _ocrRowHtml(r,i); }).join('');
   const th='padding:7px 8px;font-size:11px;font-weight:700;color:var(--text-tertiary);text-align:';
-  body.innerHTML=_ocrWarnHtml(st)+
+  body.innerHTML=_ocrWarnHtml(st)+_ocrUnmappedHtml(st)+
     '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">Bước 2: Kiểm tra & chỉnh sửa dữ liệu đọc được ('+(st.engine==='ai'?'AI':'OCR')+' có thể đọc sai — hãy đối chiếu với ảnh gốc; ô viền đỏ là số cont chưa đúng chuẩn ISO 6346) — đọc được <b>'+st.rows.length+'</b> dòng.</div>'
     +'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid var(--border-light);border-radius:8px;padding:8px 12px;margin-bottom:8px">'
       +'<span style="font-size:12.5px;font-weight:700">Cách tính N.W:</span>'
@@ -8063,6 +8067,118 @@ function _ocrContRenderPreviewTable(){
       +'<button class="btn pri" onclick="_ocrContApply()"><i class="ti ti-check"></i> Nhập vào bảng Cont/Seal</button>'
     +'</div>';
 }
+
+/* ── A 2.95: CỘT AI KHÔNG XÁC ĐỊNH ĐƯỢC ──────────────────────────────────────────────────
+   Khi cột trong ảnh không có tiêu đề / tiêu đề mơ hồ, AI KHÔNG đoán mà trả về cột đó (tiêu đề + giá trị từng dòng).
+   App hiện các cột này để người dùng tự chọn là Pkg / N.W / G.W / Tare / Seal / Ngày (hoặc bỏ qua) → rồi mới điền vào bảng. */
+const OCR_UM_LABEL={pkg:'Pkg (số kiện)',nw:'N.W (kg)',gw:'G.W (kg)',tare:'Tare (kg)',seal:'Seal',date:'Ngày'};
+function _ocrNormalizeUnmapped(arr){
+  if(!Array.isArray(arr))return [];
+  return arr.map(function(c){
+    if(!c||!Array.isArray(c.values))return null;
+    const vals=c.values.map(function(v){return String(v==null?'':v).trim();});
+    if(!vals.some(function(v){return v!=='';}))return null;
+    const h=String(c.hint||'');
+    return {header:String(c.header||'').trim(),values:vals,hint:OCR_UM_LABEL[h]?h:''};
+  }).filter(Boolean).slice(0,6);
+}
+function _ocrParseNum(v){
+  let t=String(v==null?'':v).trim().replace(/\s/g,''); if(t==='')return '';
+  if(/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t))t=t.replace(/,/g,'');
+  else if(/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t))t=t.replace(/\./g,'').replace(',','.');
+  else t=t.replace(',','.');
+  const n=parseFloat(t.replace(/[^0-9.\-]/g,''));
+  return isNaN(n)?'':n;
+}
+function _ocrUnmappedHtml(st){
+  const u=(st&&st.unmapped)||[]; if(!u.length)return '';
+  const opts='<option value="">— Chọn cột này là gì —</option><option value="skip">Bỏ qua cột này</option>'
+    +Object.keys(OCR_UM_LABEL).map(function(k){return '<option value="'+k+'">'+OCR_UM_LABEL[k]+'</option>';}).join('');
+  const cards=u.map(function(c,ci){
+    const vals=c.values.filter(function(v){return v!=='';});
+    const sample=vals.slice(0,8).map(_ocrEsc).join(' &nbsp;·&nbsp; ')+(vals.length>8?' …':'');
+    return '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#fff;border:1px solid var(--border-light);border-radius:8px;padding:8px 10px;margin-top:6px">'
+      +'<div style="min-width:150px;max-width:210px"><div style="font-size:10.5px;color:var(--text-tertiary);text-transform:uppercase;letter-spacing:.3px">Cột trong ảnh</div>'
+      +'<div style="font-size:13px;font-weight:700">'+(c.header?('“'+_ocrEsc(c.header)+'”'):'<span style="color:var(--text-tertiary);font-weight:600">(không có tiêu đề)</span>')+'</div></div>'
+      +'<div style="flex:1;min-width:220px;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--text-secondary);word-break:break-word"><span style="font-size:10.5px;color:var(--text-tertiary)">'+vals.length+' giá trị:</span> '+sample
+      +(c.hint?'<div style="font-size:11px;color:var(--text-tertiary);margin-top:2px">AI đoán có thể là <b>'+OCR_UM_LABEL[c.hint]+'</b> nhưng không chắc.</div>':'')+'</div>'
+      +'<select class="ocrUmSel" data-ci="'+ci+'" style="font-size:13px;padding:6px 8px;width:230px;flex:0 0 230px">'+opts+'</select></div>';
+  }).join('');
+  return '<div id="ocrUmBox" style="background:rgba(37,99,235,.07);border:1px solid rgba(37,99,235,.35);border-radius:8px;padding:10px 12px;margin-bottom:10px">'
+    +'<div style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;line-height:1.5;color:#1E3A8A"><i class="ti ti-columns" style="font-size:18px;margin-top:1px"></i>'
+    +'<div><b>AI chưa xác định được '+u.length+' cột</b> trong ảnh là cột gì nên chưa điền vào bảng. Hãy đối chiếu với ảnh gốc, chọn mỗi cột là trường nào rồi bấm <b>Điền vào bảng</b>. Cột trọng lượng được hiểu theo đơn vị ảnh (xem ô "Đơn vị" bên dưới).</div></div>'
+    +cards
+    +'<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px"><button type="button" class="btn sm" onclick="_ocrUnmappedSkipAll()">Bỏ qua tất cả</button>'
+    +'<button type="button" class="btn sm pri" onclick="_ocrUnmappedApply()"><i class="ti ti-arrow-down"></i> Điền vào bảng</button></div></div>';
+}
+// Đọc lại bảng xem trước (kể cả dòng người dùng thêm/xóa/sửa) về st.rows — giữ liên kết _src với cột AI trả về
+function _ocrSyncRowsFromDom(){
+  const st=window._ocrContState; const tb=g('ocrPreviewBody'); if(!st||!tb)return;
+  const f=(st.unit==='t')?1000:1;
+  const rows=[];
+  tb.querySelectorAll('tr').forEach(function(tr){
+    const gv=function(c){const el=tr.querySelector('.'+c);return el?el.value.trim():'';};
+    const sv=(tr.dataset&&tr.dataset.src!==undefined&&tr.dataset.src!=='')?parseInt(tr.dataset.src,10):null;
+    const gw=parseFloat(gv('ocrGw')), tare=parseFloat(gv('ocrTare')), nw=parseFloat(gv('ocrNw'));
+    rows.push({no:gv('ocrNo'),seal:gv('ocrSeal'),pkg:gv('ocrPkg'),date:gv('ocrDate'),
+      nw:isNaN(nw)?'':nw,gw:isNaN(gw)?'':gw,tare:isNaN(tare)?'':tare,
+      rawGw:isNaN(gw)?'':_ocrRoundKg(gw/f),rawTare:isNaN(tare)?'':_ocrRoundKg(tare/f),rawNw:isNaN(nw)?'':_ocrRoundKg(nw/f),_src:sv});
+  });
+  st.rows=rows;
+}
+function _ocrUnmappedSkipAll(){
+  const st=window._ocrContState; if(!st)return;
+  _ocrSyncRowsFromDom(); st.unmapped=[]; _ocrContRenderPreviewTable();
+}
+window._ocrUnmappedSkipAll=_ocrUnmappedSkipAll;
+function _ocrUnmappedApply(){
+  const st=window._ocrContState; if(!st||!st.unmapped||!st.unmapped.length)return;
+  const picks=[], used={}; let bad='';
+  document.querySelectorAll('#ocrUmBox .ocrUmSel').forEach(function(sel){
+    const v=sel.value; if(!v)return;
+    const ci=parseInt(sel.dataset.ci,10);
+    if(v==='skip'){ picks.push({ci:ci,skip:true}); return; }
+    if(used[v])bad=OCR_UM_LABEL[v];
+    used[v]=1; picks.push({ci:ci,f:v});
+  });
+  if(bad){ toast('Có 2 cột cùng được chọn là "'+bad+'" — mỗi trường chỉ nhận 1 cột','error'); return; }
+  if(!picks.length){ toast('Chưa chọn cột nào — chọn trường tương ứng hoặc "Bỏ qua cột này"','error'); return; }
+  _ocrSyncRowsFromDom();
+  const fields=picks.filter(function(p){return !p.skip;});
+  // Ghi đè dữ liệu đã có → hỏi lại
+  const over=fields.filter(function(p){
+    return st.rows.some(function(r){ const key=p.f; const v=(key==='nw'||key==='gw'||key==='tare')?r[key]:r[key]; return v!==''&&v!=null; });
+  }).map(function(p){return OCR_UM_LABEL[p.f];});
+  if(over.length&&!confirm('Các trường sau đã có dữ liệu trong bảng: '+over.join(', ')+'.\n\nDòng nào có giá trị trong cột ảnh đã chọn sẽ được GHI ĐÈ. Tiếp tục?'))return;
+  const gwSet={}; let n=0;
+  fields.forEach(function(p){
+    const col=st.unmapped[p.ci]; if(!col)return;
+    st.rows.forEach(function(r,ri){
+      if(r._src==null)return;
+      const raw=String(col.values[r._src]==null?'':col.values[r._src]).trim(); if(raw==='')return;
+      if(p.f==='pkg'){ const v=_ocrParseNum(raw); if(v!==''){ r.pkg=v; n++; } }
+      else if(p.f==='seal'){ r.seal=raw.replace(/[^A-Za-z0-9\-]/g,'').toUpperCase(); n++; }
+      else if(p.f==='date'){ let d=/^\d{4}-\d{2}-\d{2}$/.test(raw)?raw:_ocrNormalizeDate(raw); if(d){ r.date=d; n++; } }
+      else if(p.f==='gw'){ const v=_ocrParseNum(raw); if(v!==''){ r.rawGw=v; gwSet[ri]=1; n++; } }
+      else if(p.f==='tare'){ const v=_ocrParseNum(raw); if(v!==''){ r.rawTare=v; n++; } }
+      else if(p.f==='nw'){ const v=_ocrParseNum(raw); if(v!==''){ r.rawNw=v; n++; } }
+    });
+    if(p.f==='nw')st.nwMapped=true;
+  });
+  _ocrApplyUnit();
+  // G.W mới mà người dùng không chọn cột N.W → N.W = G.W − mức trừ (như mặc định) cho đúng các dòng vừa đổi G.W
+  if(!used.nw){
+    const d=(st.nwDeduct==null)?70:st.nwDeduct;
+    Object.keys(gwSet).forEach(function(ri){ const r=st.rows[ri]; const gw=parseFloat(r.gw); r.nw=(!isNaN(gw)&&gw-d>=0)?_ocrRoundKg(gw-d):''; });
+  }
+  _ocrApplyTareHistory();
+  // bỏ các cột đã xử lý (điền hoặc bỏ qua); cột chưa chọn vẫn giữ lại để chọn tiếp
+  const done={}; picks.forEach(function(p){done[p.ci]=1;});
+  st.unmapped=st.unmapped.filter(function(c,ci){return !done[ci];});
+  _ocrContRenderPreviewTable();
+  toast('Đã điền '+n+' ô từ '+fields.length+' cột bạn chọn'+(picks.length>fields.length?(' · bỏ qua '+(picks.length-fields.length)+' cột'):''));
+}
+window._ocrUnmappedApply=_ocrUnmappedApply;
 
 function _ocrContAddRow(){
   const tbody=g('ocrPreviewBody'); if(!tbody)return;
@@ -8158,7 +8274,7 @@ function _ocrContApply(){
     const gv=function(cls){const el=tr.querySelector('.'+cls);return el?el.value.trim():'';};
     const no=gv('ocrNo');
     if(!no){ if(gv('ocrSeal')||gv('ocrPkg')||gv('ocrGw')||gv('ocrNw'))skipped++; return; } // bỏ dòng trống
-    rows.push({no:no.toUpperCase(),seal:gv('ocrSeal'),pkg:gv('ocrPkg'),nw:gv('ocrNw'),gw:gv('ocrGw'),tare:gv('ocrTare'),date:gv('ocrDate')});
+    rows.push({no:no.toUpperCase(),seal:gv('ocrSeal'),pkg:gv('ocrPkg'),nw:gv('ocrNw'),gw:gv('ocrGw'),tare:gv('ocrTare'),date:gv('ocrDate'),_src:(tr.dataset&&tr.dataset.src!==undefined&&tr.dataset.src!=='')?parseInt(tr.dataset.src,10):null});
   });
   if(!rows.length){toast('Không có dòng nào có Cont No để nhập','error');return;}
   if(skipped&&!confirm('Còn '+skipped+' dòng có dữ liệu nhưng CHƯA có số cont (viền đỏ) — các dòng này sẽ KHÔNG được nhập.\n\nBấm Hủy để quay lại điền số cont, hoặc OK để bỏ qua các dòng đó.'))return;
