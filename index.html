@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 2.96';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 2.97';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -29961,6 +29961,7 @@ body.xuat-lotmode #xuat-lot-work .cs-main button[onclick^="addBkContRow"]{
 <!-- STUFFING INFO MODAL -->
 <div class="ov" id="stuffOv" style="padding:.75rem"></div>
 <div class="ov" id="ocrContOv" style="padding:.75rem"></div>
+<div class="ov" id="billChkOv" style="padding:.75rem"></div>
 
 <!-- TRUCKING INFO MODAL -->
 <div class="ov" id="truckOv" style="padding:.75rem"></div>
@@ -44925,7 +44926,7 @@ function _dmRenderDocTabs(){
   const box=g('dmDocTabsBar'); if(!box)return;
   box.innerHTML='<div class="dm-tabs">'+DM_DOC_TYPES.map(function(t){
     return '<button type="button" class="dm-tab" onclick="_dmClickDocTab(\''+t.k+'\')"><i class="ti '+t.icon+'"></i>'+t.label+'</button>';
-  }).join('')+'</div>';
+  }).join('')+'<button type="button" class="dm-tab" id="dmBtnCheckBill" onclick="dmOpenBillCheck()" title="Upload bill → AI đối chiếu với SI (shipper, cnee, cont, seal, trọng lượng, tàu/chuyến, POD…)" style="border-color:#0F766E;color:#0F766E;margin-left:auto"><i class="ti ti-file-search"></i>Check bill (AI)</button></div>';
 }
 window._dmRenderDocTabs=_dmRenderDocTabs;
 
@@ -46755,6 +46756,568 @@ function _dmSI(d){
     +'</body></html>';
 }
 
+
+
+/* ═══════════════════════════════════════════════════════════════════════════════════════
+   A 2.97 — CHECK BILL (Document Maker)
+   Upload file bill (draft B/L — PDF hoặc ảnh) → Firebase Function 'billCheck' (Claude đọc bill, chép đúng chữ/số) →
+   app ĐỐI CHIẾU với SI của Document Maker (hoặc file SI upload riêng) bằng quy tắc cố định (không để AI tự phán số liệu):
+   Shipper, Consignee, Notify, Booking, MBL, Tàu/Chuyến, POL/POD, từng Cont (số cont, seal, type, kiện, G.W), tổng,
+   mô tả hàng, cước, loại B/L... → bảng Khớp / Cần kiểm tra / Sai khác + các phát hiện thêm của AI. KHÔNG sửa dữ liệu lô.
+═══════════════════════════════════════════════════════════════════════════════════════ */
+window._bcState=null;
+const BC_REGION='asia-southeast1', BC_FN='billCheck';
+const BC_MAX_PDF=4500000, BC_MAX_B64=6500000;   // giới hạn gửi (request Firebase ~10MB)
+
+function _bcE(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function _bcNorm(s){
+  return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/đ/gi,'d').toUpperCase()
+    .replace(/[^A-Z0-9]+/g,' ').replace(/\s+/g,' ').trim();
+}
+function _bcKey(s){return _bcNorm(s).replace(/ /g,'');}
+function _bcLev(a,b){
+  if(a===b)return 0; const m=a.length,n=b.length; if(!m)return n; if(!n)return m;
+  let prev=[],cur=[]; for(let j=0;j<=n;j++)prev[j]=j;
+  for(let i=1;i<=m;i++){ cur[0]=i; for(let j=1;j<=n;j++){ cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a.charCodeAt(i-1)===b.charCodeAt(j-1)?0:1)); } prev=cur.slice(); }
+  return prev[n];
+}
+const BC_STOP_NAME='CO LTD LIMITED COMPANY JSC JOINT STOCK CORP CORPORATION INC LLC THE OF AND PTE'.split(' ');
+const BC_STOP_ADDR=BC_STOP_NAME.concat('TEL FAX EMAIL PHONE ATTN ADD ADDRESS VIETNAM VIET NAM VN CHINA CN PRC KOREA JAPAN THAILAND INDIA TAIWAN MALAYSIA INDONESIA SINGAPORE'.split(' '));
+const BC_STOP_PORT='PORT CITY TERMINAL CY ICD HARBOR HARBOUR CONTAINER VIETNAM VIET NAM VN CHINA CN PRC KOREA JAPAN THAILAND INDIA TAIWAN MALAYSIA INDONESIA SINGAPORE'.split(' ');
+const BC_RANK={ok:0,info:1,warn:2,error:3};
+function _bcWorst(a,b){return (BC_RANK[a]||0)>=(BC_RANK[b]||0)?a:b;}
+function _bcTok(s,stop){ const st={}; (stop||[]).forEach(function(x){st[x]=1;}); return _bcNorm(s).split(' ').filter(function(t){return t&&!st[t];}); }
+
+// So khớp văn bản (tên / địa chỉ / mô tả / cảng): token SI phải có trong bill; gần giống (sai 1–2 ký tự) → nghi sai chính tả
+// opt: stop (từ bỏ qua), warnMiss (tỷ lệ thiếu tối đa vẫn chỉ cảnh báo), revBase (chuỗi SI đầy đủ để bắt từ THỪA trong bill)
+function _bcTextCmp(siTxt,billTxt,opt){
+  opt=opt||{};
+  const ta=_bcTok(siTxt,opt.stop), tb=_bcTok(billTxt,opt.stop);
+  if(!ta.length)return {status:'info',note:'SI không có dữ liệu'};
+  if(!tb.length)return {status:'missing',note:'Không thấy trên bill'};
+  const setB={}; tb.forEach(function(t){setB[t]=1;});
+  const used={}, near=[], miss=[];
+  ta.forEach(function(t){
+    if(setB[t]){used[t]=1;return;}
+    let best=null;
+    tb.forEach(function(u){
+      const mx=(t.length>=8||u.length>=8)?2:1;
+      if(t.length>=4&&u.length>=4&&Math.abs(t.length-u.length)<=mx){ const d=_bcLev(t,u); if(d<=mx&&(!best||d<best.d))best={u:u,d:d}; }
+    });
+    if(best){near.push(t+' ↔ '+best.u);used[best.u]=1;} else miss.push(t);
+  });
+  let extra=[];
+  if(opt.revBase!=null){
+    const base={}; _bcTok(opt.revBase,opt.stop).forEach(function(t){base[t]=1;});
+    tb.forEach(function(u){ if(!base[u]&&!used[u]&&extra.indexOf(u)<0)extra.push(u); });
+  }
+  const notes=[];
+  if(miss.length)notes.push('Bill thiếu/khác: '+miss.join(', '));
+  if(near.length)notes.push('Gần giống, nghi sai chính tả (SI ↔ Bill): '+near.join('; '));
+  if(extra.length)notes.push('Bill có thêm: '+extra.join(', '));
+  let st;
+  const ratio=miss.length/ta.length, lim=(opt.warnMiss==null?0.34:opt.warnMiss);
+  if(!miss.length&&!near.length&&!extra.length)st='ok';
+  else if(!miss.length)st='warn';
+  else st=(ratio<=lim)?'warn':'error';
+  return {status:st,note:notes.join(' · ')};
+}
+
+function _bcNum(v){ if(v===''||v==null)return null; const n=typeof v==='number'?v:parseFloat(String(v).replace(/,/g,'')); return isNaN(n)?null:n; }
+function _bcFmtN(n){ return n==null?'':Number(n).toLocaleString('en-US',{maximumFractionDigits:3}); }
+function _bcType(t){
+  const s=_bcNorm(t).replace(/ /g,''); if(!s)return '';
+  const sz=(/^(20|40|45)/.exec(s)||[])[1]||''; const rest=s.slice(sz.length);
+  if(/HC|HQ|HIGH/.test(rest)||/^H/.test(rest)&&sz==='40')return sz+'HC';
+  if(/GP|DC|DV|ST|GENERAL|DRY/.test(rest)||rest==='')return sz+(rest===''?'':'GP');
+  if(/RF|RH|REEFER/.test(rest))return sz+'RF';
+  if(/OT|OPEN/.test(rest))return sz+'OT';
+  if(/FR|FLAT/.test(rest))return sz+'FR';
+  return s;
+}
+function _bcBlType(s){
+  const t=_bcNorm(s); if(!t)return '';
+  if(/SURRENDER|TELEX|EXPRESS/.test(t))return 'Surrendered';
+  if(/SEA ?WAY|SEAWAY|WAYBILL/.test(t))return 'Seaway';
+  if(/ORIGINAL|ORIG/.test(t))return 'Original';
+  return '';
+}
+function _bcDayDiff(a,b){
+  const pa=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(a||'')), pb=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(b||''));
+  if(!pa||!pb)return null;
+  return Math.round((Date.UTC(+pa[1],+pa[2]-1,+pa[3])-Date.UTC(+pb[1],+pb[2]-1,+pb[3]))/86400000);
+}
+
+/* Dữ liệu SI từ Document Maker (đúng các trường đang in trên SI) → cùng cấu trúc với dữ liệu AI đọc từ bill */
+function _bcSiFromDm(d){
+  const r=d.r||{};
+  const bks=String(d.allBkgNos||d.bkgNo||'').split('/').map(function(x){return x.trim();}).filter(Boolean);
+  return {
+    source:'Document Maker',
+    shipper:{name:d.sName||'',address:d.sAddr||''},
+    consignee:{name:d.cnee||'',address:d.cneeAddr||''},
+    notify:{name:'SAME AS CONSIGNEE',address:''},
+    bookingNos:bks, blNo:d.mbl||'',
+    vessel:r.vessel||'', voyage:r.voy||'',
+    placeOfReceipt:d.pol||'', pol:d.pol||'', pod:d.pod||'', placeOfDelivery:d.pod||'',
+    containers:(d.conts||[]).map(function(c){return {no:c.no||'',seal:c.seal||'',type:c.type||'',pkg:c.pkg||0,gw:c.gw||0,nw:c.nw||0};}),
+    totalPkg:d.totalPkg||0, totalGw:d.totalGW||0, totalNw:d.totalNW||0,
+    description:d.goods||'', hscode:d.hscode||'', marks:'N/M', freightTerm:'PREPAID', blType:d.billType||'',
+    onboardDate:r.etd||'', carrier:r.carrier||''
+  };
+}
+// Chuẩn hóa dữ liệu AI trả về (bill hoặc SI-file) — mọi trường về dạng an toàn
+function _bcNormExtract(x){
+  x=x||{};
+  const pt=function(o){ if(o&&typeof o==='object')return {name:String(o.name||''),address:String(o.address||'')}; return {name:String(o||''),address:''}; };
+  const unit=String(x.weightUnit||'').toLowerCase(); const f=(unit==='ton'||unit==='t'||unit==='mt')?1000:1;
+  const kg=function(v){ const n=_bcNum(v); return n==null?null:Math.round(n*f*1000)/1000; };
+  const bks=Array.isArray(x.bookingNos)?x.bookingNos:(x.bookingNo?String(x.bookingNo).split(/[\/,;]/):[]);
+  return {
+    source:x.source||'', shipper:pt(x.shipper), consignee:pt(x.consignee), notify:pt(x.notify),
+    bookingNos:bks.map(function(b){return String(b).trim();}).filter(Boolean), blNo:String(x.blNo||''),
+    vessel:String(x.vessel||''), voyage:String(x.voyage||''),
+    placeOfReceipt:String(x.placeOfReceipt||''), pol:String(x.pol||''), pod:String(x.pod||''), placeOfDelivery:String(x.placeOfDelivery||''),
+    containers:(Array.isArray(x.containers)?x.containers:[]).map(function(c){ c=c||{}; return {no:String(c.no||''),seal:String(c.seal||''),type:String(c.type||''),pkg:_bcNum(c.pkg),gw:kg(c.gw),nw:kg(c.nw)}; }),
+    totalPkg:_bcNum(x.totalPkg), totalGw:kg(x.totalGw), totalNw:kg(x.totalNw),
+    description:String(x.description||''), hscode:String(x.hscode||''), marks:String(x.marks||''),
+    freightTerm:String(x.freightTerm||''), blType:String(x.blType||''), onboardDate:String(x.onboardDate||''), carrier:String(x.carrier||''),
+    isDraft:!!x.isDraft, numberOfOriginals:String(x.numberOfOriginals||'')
+  };
+}
+
+/* ĐỐI CHIẾU — trả {rows:[{grp,field,si,bill,status,note}], conts:[{...}], counts, nSiConts, nBillConts} */
+function _bcCompare(si,bill){
+  const rows=[], conts=[];
+  const add=function(grp,field,siV,billV,status,note){ rows.push({grp:grp,field:field,si:siV==null?'':String(siV),bill:billV==null?'':String(billV),status:status,note:note||''}); };
+  const blank=function(v){return !String(v==null?'':v).trim();};
+  // helper: so 2 mã định danh (booking/MBL/voyage): bằng nhau theo ký tự chữ-số; lệch ≤2 ký tự → nghi gõ sai
+  const idCmp=function(a,b){
+    const ka=_bcKey(a), kb=_bcKey(b);
+    if(ka===kb)return {status:'ok',note:''};
+    const d=_bcLev(ka,kb);
+    return {status:'error',note:d<=2?('Lệch '+d+' ký tự — có thể gõ sai'):'Khác nhau'};
+  };
+  const textRow=function(grp,field,siV,billV,opt,crit){
+    if(blank(siV)&&blank(billV))return;
+    if(blank(siV)){ add(grp,field,'',billV,'warn','SI chưa có dữ liệu — bill ghi: '+billV); return; }
+    const c=_bcTextCmp(siV,billV,opt);
+    let st=c.status;
+    if(st==='missing')st=crit?'error':'warn';
+    if(st==='info')st='ok';
+    add(grp,field,siV,billV,st,c.note);
+  };
+  const nameAddr=function(grp,label,s,b,crit){
+    const sn=s.name||'', bn=b.name||'';
+    textRow(grp,label+' — tên',sn,bn||(b.address?'':''),{stop:BC_STOP_NAME,revBase:sn+' '+s.address,warnMiss:0.34},crit);
+    textRow(grp,label+' — địa chỉ',s.address,b.address,{stop:BC_STOP_ADDR,warnMiss:0.25},false);
+  };
+  const G1='Thông tin chung';
+  nameAddr(G1,'Shipper',si.shipper,bill.shipper,true);
+  nameAddr(G1,'Consignee',si.consignee,bill.consignee,true);
+  // Notify: SI ghi SAME AS CONSIGNEE
+  (function(){
+    const sn=si.notify.name||'', bn=((bill.notify.name||'')+' '+(bill.notify.address||'')).trim();
+    if(blank(sn)&&blank(bn))return;
+    const same=/SAME AS|SAME/.test(_bcNorm(sn));
+    if(same){
+      if(blank(bn)){ add(G1,'Notify party',sn,'','warn','Bill không ghi Notify'); return; }
+      if(/SAME AS|SAME/.test(_bcNorm(bn))){ add(G1,'Notify party',sn,bn,'ok',''); return; }
+      const c=_bcTextCmp(si.consignee.name+' '+si.consignee.address,bn,{stop:BC_STOP_ADDR,warnMiss:0.25});
+      add(G1,'Notify party',sn,bn,c.status==='ok'?'ok':'warn',c.status==='ok'?'':'Notify trên bill khác Consignee — SI ghi SAME AS CONSIGNEE. '+c.note);
+    } else textRow(G1,'Notify party',sn,bn,{stop:BC_STOP_ADDR,warnMiss:0.34},false);
+  })();
+  // Booking
+  (function(){
+    const sb=si.bookingNos||[], bb=bill.bookingNos||[];
+    if(!sb.length&&!bb.length)return;
+    if(!sb.length){ add(G1,'Booking No','',bb.join(' / '),'warn','SI/lô chưa có booking — bill ghi: '+bb.join(' / ')); return; }
+    if(!bb.length){ add(G1,'Booking No',sb.join(' / '),'','warn','Bill không ghi số booking'); return; }
+    const bkeys=bb.map(_bcKey), blob=bkeys.join('|');
+    const miss=sb.filter(function(x){ const k=_bcKey(x); return bkeys.indexOf(k)<0&&blob.indexOf(k)<0; });
+    const extra=bb.filter(function(x){ const k=_bcKey(x); return !sb.some(function(y){return _bcKey(y)===k;}); });
+    if(!miss.length&&!extra.length)add(G1,'Booking No',sb.join(' / '),bb.join(' / '),'ok','');
+    else{
+      const near=miss.map(function(m){ const k=_bcKey(m); let best=null; bkeys.forEach(function(u){ const d=_bcLev(k,u); if(d<=2&&(!best||d<best.d))best={u:u,d:d}; }); return best?(m+' ↔ '+best.u+' (lệch '+best.d+' ký tự)'):null; }).filter(Boolean);
+      add(G1,'Booking No',sb.join(' / '),bb.join(' / '),miss.length?'error':'warn',(miss.length?'Bill thiếu/khác booking: '+miss.join(', ')+'. ':'')+(extra.length?'Bill có booking không có trong SI: '+extra.join(', ')+'. ':'')+(near.length?'Nghi gõ sai: '+near.join('; '):''));
+    }
+  })();
+  // MBL / B/L No
+  (function(){
+    if(blank(si.blNo)&&blank(bill.blNo))return;
+    if(blank(si.blNo)){ add(G1,'MBL / B/L No','',bill.blNo,'warn','SI/lô chưa có MBL — bill ghi: '+bill.blNo+' (cập nhật vào lô nếu đúng)'); return; }
+    if(blank(bill.blNo)){ add(G1,'MBL / B/L No',si.blNo,'','warn','Không thấy số B/L trên bill'); return; }
+    const a=_bcKey(si.blNo), b=_bcKey(bill.blNo);
+    if(a===b)add(G1,'MBL / B/L No',si.blNo,bill.blNo,'ok','');
+    else if((b.endsWith(a)||a.endsWith(b))&&Math.min(a.length,b.length)>=7)add(G1,'MBL / B/L No',si.blNo,bill.blNo,'ok','Khác tiền tố hãng tàu (SCAC) — phần số trùng');
+    else{ const c=idCmp(si.blNo,bill.blNo); add(G1,'MBL / B/L No',si.blNo,bill.blNo,'error',c.note); }
+  })();
+  // Tàu / Chuyến
+  (function(){
+    const nv=function(s){return _bcNorm(s).replace(/\b(MV|M V|MT)\b/g,'').replace(/\s+/g,' ').trim();};
+    if(!blank(si.vessel)||!blank(bill.vessel)){
+      if(blank(si.vessel))add(G1,'Tên tàu','',bill.vessel,'warn','SI/lô chưa có tên tàu');
+      else if(blank(bill.vessel))add(G1,'Tên tàu',si.vessel,'','warn','Không thấy tên tàu trên bill');
+      else{
+        const a=nv(si.vessel), b=nv(bill.vessel);
+        if(a===b)add(G1,'Tên tàu',si.vessel,bill.vessel,'ok','');
+        else{ const d=_bcLev(a.replace(/ /g,''),b.replace(/ /g,'')); add(G1,'Tên tàu',si.vessel,bill.vessel,d<=2?'warn':'error',d<=2?('Gần giống (lệch '+d+' ký tự) — nghi sai chính tả'):'Tên tàu khác nhau'); }
+      }
+    }
+    if(!blank(si.voyage)||!blank(bill.voyage)){
+      const nvg=function(s){return _bcKey(s).replace(/^(VOYAGE|VOY|V)/,'');};
+      if(blank(si.voyage))add(G1,'Số chuyến','',bill.voyage,'warn','SI/lô chưa có số chuyến');
+      else if(blank(bill.voyage))add(G1,'Số chuyến',si.voyage,'','warn','Không thấy số chuyến trên bill');
+      else{
+        const a=nvg(si.voyage), b=nvg(bill.voyage);
+        if(a===b||b.indexOf(a)>=0||a.indexOf(b)>=0&&b.length>=3)add(G1,'Số chuyến',si.voyage,bill.voyage,'ok','');
+        else{ const d=_bcLev(a,b); add(G1,'Số chuyến',si.voyage,bill.voyage,'error',d<=2?('Lệch '+d+' ký tự — có thể gõ sai'):'Số chuyến khác nhau'); }
+      }
+    }
+  })();
+  // Cảng
+  const portRow=function(field,s,b,crit){ textRow(G1,field,s,b,{stop:BC_STOP_PORT,warnMiss:0},crit); };
+  portRow('Port of Loading (POL)',si.pol,bill.pol,true);
+  portRow('Port of Discharge (POD)',si.pod,bill.pod,true);
+  // Nơi nhận / nơi giao: chỉ cảnh báo (có thể khác hợp lệ, vd. giao nội địa)
+  (function(){
+    const f=function(field,s,b){ if(blank(b))return; if(blank(s)){add(G1,field,'',b,'info','');return;} const c=_bcTextCmp(s,b,{stop:BC_STOP_PORT,warnMiss:0}); add(G1,field,s,b,c.status==='ok'?'ok':'warn',c.status==='ok'?'':'Khác với SI (nơi nhận/giao có thể khác POL/POD hợp lệ — kiểm tra). '+c.note); };
+    f('Place of Receipt',si.placeOfReceipt,bill.placeOfReceipt);
+    f('Place of Delivery',si.placeOfDelivery,bill.placeOfDelivery);
+  })();
+  // Mô tả hàng
+  (function(){
+    if(blank(si.description)&&blank(bill.description))return;
+    if(blank(bill.description)){ add(G1,'Mô tả hàng hóa',si.description,'','warn','Không thấy mô tả hàng trên bill'); return; }
+    const c=_bcTextCmp(si.description,bill.description,{stop:['OF','AND','THE','IN','TO','FOR'],warnMiss:0.5});
+    add(G1,'Mô tả hàng hóa',si.description,bill.description,c.status==='info'?'ok':(c.status==='missing'?'warn':c.status),c.note);
+    if(!blank(si.hscode)){
+      const m=/HS(?: ?CODE)?[:\s#]*([0-9][0-9. ]{3,12})/i.exec(bill.description+' '+(bill.hscode||''));
+      const bh=bill.hscode||(m&&m[1])||'';
+      if(!blank(bh)){ const ok=_bcKey(bh).indexOf(_bcKey(si.hscode).slice(0,4))===0; add(G1,'HS Code',si.hscode,bh,ok?'ok':'warn',ok?'':'HS code trên bill khác SI'); }
+    }
+  })();
+  // Shipping mark
+  (function(){
+    if(blank(bill.marks))return;
+    const nm=function(s){const k=_bcKey(s); return (k==='NM'||k==='NOMARK'||k==='NOMARKS'||k==='NIL'||k==='NONE')?'NM':k;};
+    const a=nm(si.marks||'N/M'), b=nm(bill.marks);
+    add(G1,'Shipping mark',si.marks||'N/M',bill.marks,(a===b||_bcKey(bill.marks).indexOf(a)>=0)?'ok':'warn',(a===b||_bcKey(bill.marks).indexOf(a)>=0)?'':'Shipping mark trên bill khác SI');
+  })();
+  // Cước
+  (function(){
+    if(blank(si.freightTerm)&&blank(bill.freightTerm))return;
+    const f=function(s){const t=_bcNorm(s); return /PREPAID|PP/.test(t)?'PREPAID':(/COLLECT|CC/.test(t)?'COLLECT':t);};
+    if(blank(bill.freightTerm)){ add(G1,'Điều khoản cước',si.freightTerm,'','warn','Không thấy trên bill'); return; }
+    const a=f(si.freightTerm), b=f(bill.freightTerm);
+    add(G1,'Điều khoản cước',si.freightTerm,bill.freightTerm,a===b?'ok':'error',a===b?'':'Cước PREPAID/COLLECT khác SI');
+  })();
+  // Loại B/L
+  (function(){
+    const a=_bcBlType(si.blType), b=_bcBlType(bill.blType);
+    if(!a&&!b)return;
+    if(!b){ add(G1,'Loại B/L',si.blType,bill.blType||'','info','Chưa nhận diện được loại B/L trên bill (Original / Seaway / Surrendered)'); return; }
+    if(!a){ add(G1,'Loại B/L','',bill.blType,'info',''); return; }
+    add(G1,'Loại B/L',si.blType,bill.blType,a===b?'ok':'error',a===b?'':'Loại B/L khác SI ('+a+' ↔ '+b+')');
+  })();
+  // Ngày on board vs ETD
+  (function(){
+    if(blank(bill.onboardDate)||blank(si.onboardDate))return;
+    const dd=_bcDayDiff(bill.onboardDate,si.onboardDate);
+    if(dd==null)return;
+    add(G1,'Ngày xếp hàng (on board) / ETD',si.onboardDate,bill.onboardDate,dd===0?'ok':'warn',dd===0?'':('Lệch '+Math.abs(dd)+' ngày so với ETD của lô'));
+  })();
+
+  /* ── Container ── */
+  const sc=(si.containers||[]).filter(function(c){return !blank(c.no);}).map(function(c,i){return Object.assign({},c,{_i:i});});
+  const bc=(bill.containers||[]).filter(function(c){return !blank(c.no)||!blank(c.seal);}).map(function(c,i){return Object.assign({},c,{_i:i});});
+  const bUsed={}, sUsed={}, pairs=[];
+  sc.forEach(function(s){ const k=_bcKey(s.no); const b=bc.find(function(x){return !bUsed[x._i]&&_bcKey(x.no)===k;}); if(b){bUsed[b._i]=1;sUsed[s._i]=1;pairs.push({s:s,b:b,fuzzy:false});} });
+  // số cont gần giống (lệch ≤2 ký tự) → ghép để báo "nghi gõ sai"
+  sc.forEach(function(s){ if(sUsed[s._i])return; const k=_bcKey(s.no); let best=null; bc.forEach(function(x){ if(bUsed[x._i])return; const d=_bcLev(k,_bcKey(x.no)); if(d<=2&&(!best||d<best.d))best={x:x,d:d}; }); if(best){bUsed[best.x._i]=1;sUsed[s._i]=1;pairs.push({s:s,b:best.x,fuzzy:true,d:best.d});} });
+  const wTol=function(a,b){ // so G.W: a=SI, b=bill (kg)
+    if(a==null||b==null)return null; const diff=Math.abs(a-b); if(diff<=0.5)return {st:'ok'};
+    const pct=a?diff/a*100:100; return {st:pct<=1?'warn':'error',diff:diff,pct:pct};
+  };
+  pairs.sort(function(x,y){return x.s._i-y.s._i;});
+  const pushCont=function(o){conts.push(o);};
+  pairs.forEach(function(p){
+    const s=p.s,b=p.b,notes=[]; let st='ok';
+    const o={siNo:s.no,billNo:b.no,siSeal:s.seal,billSeal:b.seal,siType:s.type,billType:b.type,siPkg:s.pkg,billPkg:b.pkg,siGw:s.gw,billGw:b.gw,f:{no:'ok',seal:'ok',type:'ok',pkg:'ok',gw:'ok'}};
+    if(p.fuzzy){ o.f.no='error'; st='error'; notes.push('Số cont lệch '+p.d+' ký tự (SI '+s.no+' ↔ bill '+b.no+') — nghi gõ sai'); }
+    if(blank(b.seal)&&!blank(s.seal)){ o.f.seal='warn'; st=_bcWorst(st,'warn'); notes.push('Bill không ghi seal'); }
+    else if(!blank(s.seal)&&_bcKey(s.seal)!==_bcKey(b.seal)){ o.f.seal='error'; st='error'; const d=_bcLev(_bcKey(s.seal),_bcKey(b.seal)); notes.push('Seal khác'+(d<=2?' (lệch '+d+' ký tự)':'')); }
+    else if(blank(s.seal)&&!blank(b.seal)){ o.f.seal='warn'; st=_bcWorst(st,'warn'); notes.push('SI chưa có seal'); }
+    const ts=_bcType(s.type), tb=_bcType(b.type);
+    if(ts&&tb&&ts!==tb&&((ts.length>2&&tb.length>2)||ts.slice(0,2)!==tb.slice(0,2))){ o.f.type='error'; st='error'; notes.push('Loại cont khác ('+ts+' ↔ '+tb+')'); }
+    if(s.pkg!=null&&b.pkg!=null&&Number(s.pkg)>0&&Number(b.pkg)!==Number(s.pkg)){ o.f.pkg='error'; st='error'; notes.push('Số kiện khác ('+_bcFmtN(s.pkg)+' ↔ '+_bcFmtN(b.pkg)+')'); }
+    else if(Number(s.pkg)>0&&b.pkg==null){ o.f.pkg='warn'; st=_bcWorst(st,'warn'); notes.push('Bill không ghi số kiện cont này'); }
+    if(!(Number(s.gw)>0)){ if(b.gw!=null){ o.f.gw='warn'; st=_bcWorst(st,'warn'); notes.push('SI chưa có G.W'); } }
+    else if(b.gw==null){ o.f.gw='warn'; st=_bcWorst(st,'warn'); notes.push('Bill không ghi G.W từng cont'); }
+    else{ const w=wTol(Number(s.gw),b.gw); if(w.st!=='ok'){ o.f.gw=w.st; st=_bcWorst(st,w.st); notes.push('G.W lệch '+_bcFmtN(Math.round(w.diff*100)/100)+' kg ('+(Math.round(w.pct*100)/100)+'%)'); } }
+    o.status=st; o.note=notes.join(' · '); pushCont(o);
+  });
+  sc.forEach(function(s){ if(sUsed[s._i])return; pushCont({siNo:s.no,billNo:'',siSeal:s.seal,billSeal:'',siType:s.type,billType:'',siPkg:s.pkg,billPkg:null,siGw:s.gw,billGw:null,f:{no:'error',seal:'ok',type:'ok',pkg:'ok',gw:'ok'},status:'error',note:'Có trong SI nhưng KHÔNG thấy trên bill'}); });
+  bc.forEach(function(b){ if(bUsed[b._i])return; pushCont({siNo:'',billNo:b.no,siSeal:'',billSeal:b.seal,siType:'',billType:b.type,siPkg:null,billPkg:b.pkg,siGw:null,billGw:b.gw,f:{no:'error',seal:'ok',type:'ok',pkg:'ok',gw:'ok'},status:'error',note:'Có trên bill nhưng KHÔNG có trong SI'+(blank(b.no)?' (bill ghi seal '+b.seal+' nhưng không rõ số cont)':'')}); });
+  // số lượng cont
+  if(sc.length||bc.length){
+    add('Container','Số lượng container',sc.length,bc.length,sc.length===bc.length?'ok':'error',sc.length===bc.length?'':'Số cont SI ≠ số cont trên bill');
+  }
+  // tổng kiện / G.W
+  const sumBill=function(k){ let s=0,n=0; bc.forEach(function(c){ if(c[k]!=null){s+=c[k];n++;} }); return n?s:null; };
+  (function(){
+    const sp=si.totalPkg, bp=bill.totalPkg, bs=sumBill('pkg');
+    if(sp!=null&&Number(sp)>0&&(bp!=null||bs!=null)){
+      const v=bp!=null?bp:bs; add('Container','Tổng số kiện',_bcFmtN(sp),_bcFmtN(v),Number(sp)===Number(v)?'ok':'error',Number(sp)===Number(v)?'':'Tổng kiện khác SI');
+    }
+    if(bp!=null&&bs!=null&&Number(bp)!==Number(bs))add('Container','Tổng kiện bill: ghi ≠ cộng từng cont','',_bcFmtN(bp)+' ≠ '+_bcFmtN(bs),'warn','Bill tự mâu thuẫn: tổng kiện in trên bill khác tổng các dòng cont');
+    const sg=si.totalGw, bg=bill.totalGw, bsum=sumBill('gw');
+    if(sg!=null&&Number(sg)>0&&(bg!=null||bsum!=null)){
+      const v=bg!=null?bg:bsum; const w=wTol(Number(sg),v);
+      add('Container','Tổng G.W (kg)',_bcFmtN(sg),_bcFmtN(v),w.st,w.st==='ok'?'':('Lệch '+_bcFmtN(Math.round(w.diff*100)/100)+' kg ('+(Math.round(w.pct*100)/100)+'%)'));
+    }
+    if(bg!=null&&bsum!=null&&Math.abs(bg-bsum)>0.5)add('Container','Tổng G.W bill: ghi ≠ cộng từng cont','',_bcFmtN(bg)+' ≠ '+_bcFmtN(Math.round(bsum*1000)/1000),'warn','Bill tự mâu thuẫn: tổng G.W in trên bill khác tổng các dòng cont');
+  })();
+  const counts={ok:0,warn:0,error:0};
+  rows.forEach(function(r){ if(r.status==='ok')counts.ok++; else if(r.status==='warn')counts.warn++; else if(r.status==='error')counts.error++; });
+  conts.forEach(function(c){ if(c.status==='ok')counts.ok++; else if(c.status==='warn')counts.warn++; else if(c.status==='error')counts.error++; });
+  return {rows:rows,conts:conts,counts:counts,nSi:sc.length,nBill:bc.length};
+}
+
+/* ── Giao diện ── */
+function _bcCss(){
+  return '<style>#billChkOv .bc-chip{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:700;white-space:nowrap}'
+  +'#billChkOv .bc-ok{background:rgba(22,163,74,.12);color:#15803D}#billChkOv .bc-warn{background:rgba(217,119,6,.14);color:#B45309}#billChkOv .bc-error{background:rgba(220,38,38,.12);color:#B91C1C}#billChkOv .bc-info{background:rgba(100,116,139,.14);color:#475569}'
+  +'#billChkOv table.bc-t{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}#billChkOv input[type=checkbox]{width:auto;flex:none}#billChkOv .bc-t th{background:#F3F6FA;text-align:left;padding:7px 9px;font-size:11px;color:var(--text-tertiary);text-transform:uppercase;letter-spacing:.3px;position:sticky;top:0;z-index:1;white-space:nowrap}'
+  +'#billChkOv .bc-t td{padding:7px 9px;border-top:1px solid var(--border-light);vertical-align:top;white-space:normal;overflow-wrap:anywhere;word-break:normal}'
+  +'#billChkOv tr.bc-r-error td:first-child{box-shadow:inset 3px 0 0 #DC2626}#billChkOv tr.bc-r-warn td:first-child{box-shadow:inset 3px 0 0 #D97706}'
+  +'#billChkOv .bc-diff{background:rgba(220,38,38,.10);border-radius:4px;padding:1px 4px;font-weight:700;color:#B91C1C}#billChkOv .bc-wdiff{background:rgba(217,119,6,.14);border-radius:4px;padding:1px 4px;font-weight:700;color:#B45309}'
+  +'#billChkOv .bc-drop{border:2px dashed var(--border-light);border-radius:10px;padding:20px;text-align:center;cursor:pointer;background:#fff;outline:none}#billChkOv .bc-drop:hover,#billChkOv .bc-drop.over{border-color:#0F766E;background:rgba(15,118,110,.05)}'
+  +'#billChkOv .bc-grp{font-size:12px;font-weight:800;color:var(--text-secondary);margin:14px 0 6px;display:flex;align-items:center;gap:6px}'
+  +'</style>';
+}
+function _bcChip(st,txt){
+  const m={ok:['bc-ok','ti-check','Khớp'],warn:['bc-warn','ti-alert-triangle','Kiểm tra'],error:['bc-error','ti-x','Sai khác'],info:['bc-info','ti-info-circle','Ghi chú']}[st]||['bc-info','ti-info-circle',''];
+  return '<span class="bc-chip '+m[0]+'"><i class="ti '+m[1]+'"></i>'+(txt||m[2])+'</span>';
+}
+function _bcModalHtml(d){
+  const si=_bcSiFromDm(d);
+  return _bcCss()
+    +'<div class="modal" style="max-width:1100px;width:min(1100px,96vw);border-radius:14px;overflow:hidden;box-shadow:0 8px 32px rgba(0,0,0,.18);max-height:94vh;display:flex;flex-direction:column">'
+    +'<div style="background:#0F766E;padding:12px 18px;display:flex;align-items:center;gap:10px;flex-shrink:0">'
+      +'<i class="ti ti-file-search" style="font-size:19px;color:#fff"></i>'
+      +'<div style="flex:1"><div style="font-size:14px;font-weight:700;color:#fff">Check bill — đối chiếu Bill với SI</div><div style="font-size:11px;color:rgba(255,255,255,.85)">Lô '+_bcE((d.r&&(d.r.jobNo||d.r.bookingNo))||'')+' · '+_bcE(si.bookingNos.join(' / '))+'</div></div>'
+      +'<button onclick="closeOv(\'billChkOv\')" style="color:#fff;font-size:18px;background:rgba(255,255,255,.18);border:none;border-radius:8px;width:32px;height:32px;cursor:pointer;display:flex;align-items:center;justify-content:center"><i class="ti ti-x"></i></button>'
+    +'</div>'
+    +'<div id="bcBody" style="padding:16px 18px;background:var(--bg-secondary);overflow-y:auto;flex:1">'+_bcStep1Html(si)+'</div>'
+    +'</div>';
+}
+function _bcStep1Html(si){
+  const st=window._bcState||{};
+  const drop=function(kind,title,hint,file){
+    return '<div class="bc-drop" id="bcDrop_'+kind+'" tabindex="0" onclick="g(\'bcFile_'+kind+'\').click()" ondragover="event.preventDefault();this.classList.add(\'over\')" ondragleave="this.classList.remove(\'over\')" ondrop="_bcDropFile(event,\''+kind+'\')">'
+      +'<i class="ti '+(file?'ti-file-check':'ti-upload')+'" style="font-size:26px;color:'+(file?'#15803D':'var(--text-tertiary)')+'"></i>'
+      +'<div style="font-size:13px;font-weight:700;margin-top:4px">'+(file?_bcE(file.name):title)+'</div>'
+      +'<div style="font-size:11.5px;color:var(--text-secondary);margin-top:3px">'+(file?(Math.round(file.size/1024)+' KB · bấm để chọn file khác'):hint)+'</div>'
+      +'<input type="file" id="bcFile_'+kind+'" accept="application/pdf,image/*" style="display:none" onchange="_bcFileChosen(\''+kind+'\',this.files[0])"/></div>';
+  };
+  const nCont=(si.containers||[]).length;
+  return '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;line-height:1.55">Upload file <b>bill</b> (draft B/L dạng PDF hoặc ảnh). AI Claude đọc bill, app đối chiếu với <b>SI trong Document Maker</b> của lô này: Shipper, Consignee, Notify, Booking, MBL, tàu/chuyến, POL/POD, từng cont (số cont, seal, loại, kiện, trọng lượng), mô tả hàng, cước… File được gửi qua máy chủ Cocosea tới Anthropic để xử lý, không lưu lại.</div>'
+    +drop('bill','Chọn file bill (PDF / JPG / PNG)','Bấm để chọn, kéo-thả file vào đây, hoặc click khung rồi bấm Ctrl+V để dán ảnh',st.billFile)
+    +'<div style="background:#fff;border:1px solid var(--border-light);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:12.5px">'
+      +'<div style="font-weight:700;margin-bottom:4px"><i class="ti ti-send" style="color:#0F766E"></i> Đối chiếu với: SI của Document Maker</div>'
+      +'<div style="color:var(--text-secondary);line-height:1.6">Shipper: <b>'+_bcE(si.shipper.name||'—')+'</b> · Consignee: <b>'+_bcE(si.consignee.name||'—')+'</b><br>Tàu/chuyến: <b>'+_bcE((si.vessel||'—')+(si.voyage?' / '+si.voyage:''))+'</b> · POD: <b>'+_bcE(si.pod||'—')+'</b> · <b>'+nCont+'</b> cont · Tổng G.W <b>'+_bcFmtN(si.totalGw)+'</b> kg</div>'
+      +(nCont?'':'<div style="color:#B45309;margin-top:4px"><i class="ti ti-alert-triangle"></i> Lô chưa có số cont trong Document Maker — phần đối chiếu cont sẽ thiếu. Nhập cont/seal rồi kiểm tra lại, hoặc upload file SI riêng bên dưới.</div>')
+      +'<details style="margin-top:8px"'+(st.siFile?' open':'')+'><summary style="cursor:pointer;font-weight:700;color:#0F766E">Muốn đối chiếu với một file SI khác? (tuỳ chọn)</summary><div style="margin-top:8px">'
+        +drop('si','Chọn file SI (PDF / ảnh)','Khi có file này, bill sẽ được so với file SI thay vì SI của Document Maker',st.siFile)
+        +(st.siFile?'<div style="text-align:right;margin-top:4px"><button class="btn sm" onclick="_bcClearSi()">Bỏ file SI (dùng SI của Document Maker)</button></div>':'')
+      +'</div></details>'
+    +'</div>'
+    +'<div style="text-align:center;margin-top:14px"><button class="btn pri" id="bcRunBtn" onclick="_bcRun()"'+(st.billFile?'':' disabled')+'><i class="ti ti-wand"></i> Kiểm tra bill</button></div>';
+}
+function _bcRefreshStep1(){
+  const b=g('bcBody'); if(!b)return;
+  let d=null; try{ d=dmGetData(); }catch(e){}
+  b.innerHTML=_bcStep1Html(d?_bcSiFromDm(d):(window._bcState&&window._bcState.siSnap)||_bcSiFromDm({r:{},conts:[]}));
+}
+function _bcReadFile(file,cb){
+  if(!file){cb(null,'Chưa chọn file');return;}
+  const isPdf=/pdf$/i.test(file.type)||/\.pdf$/i.test(file.name||'');
+  if(!isPdf&&!/^image\//.test(file.type||'')){cb(null,'Chỉ nhận file PDF hoặc ảnh (JPG/PNG/WEBP)');return;}
+  const reader=new FileReader();
+  reader.onerror=function(){cb(null,'Không đọc được file');};
+  reader.onload=function(e){
+    const url=e.target.result;
+    if(isPdf){
+      const b64=String(url).split(',')[1]||'';
+      if(file.size>BC_MAX_PDF){cb(null,'File PDF quá lớn (>'+Math.round(BC_MAX_PDF/1000000*10)/10+' MB). Hãy nén PDF hoặc chụp/cắt các trang chính của bill thành ảnh.');return;}
+      cb({name:file.name||'bill.pdf',size:file.size,mime:'application/pdf',b64:b64});
+      return;
+    }
+    const img=new Image();
+    img.onerror=function(){cb(null,'Không mở được ảnh');};
+    img.onload=function(){
+      const maxW=2000; let out=url, mime=file.type||'image/jpeg';
+      if(img.width>maxW||String(url).length>BC_MAX_B64*0.9){
+        const sc=Math.min(1,maxW/img.width); const cv=document.createElement('canvas'); cv.width=Math.round(img.width*sc); cv.height=Math.round(img.height*sc);
+        cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height); out=cv.toDataURL('image/jpeg',0.88); mime='image/jpeg';
+      }
+      const b64=String(out).split(',')[1]||'';
+      if(b64.length>BC_MAX_B64){cb(null,'Ảnh quá lớn — hãy chụp/cắt nhỏ lại');return;}
+      cb({name:file.name||'bill.png',size:file.size||Math.round(b64.length*0.75),mime:mime,b64:b64});
+    };
+    img.src=url;
+  };
+  reader.readAsDataURL(file);
+}
+function _bcFileChosen(kind,file){
+  const st=window._bcState; if(!st)return;
+  _bcReadFile(file,function(f,err){
+    if(err){toast(err,'error');return;}
+    if(kind==='si')st.siFile=f; else st.billFile=f;
+    _bcRefreshStep1();
+  });
+}
+window._bcFileChosen=_bcFileChosen;
+function _bcDropFile(ev,kind){ ev.preventDefault(); const t=ev.currentTarget; if(t)t.classList.remove('over'); const f=ev.dataTransfer&&ev.dataTransfer.files&&ev.dataTransfer.files[0]; _bcFileChosen(kind,f); }
+window._bcDropFile=_bcDropFile;
+function _bcClearSi(){ const st=window._bcState; if(!st)return; st.siFile=null; _bcRefreshStep1(); }
+window._bcClearSi=_bcClearSi;
+document.addEventListener('paste',function(e){
+  const ov=g('billChkOv'); if(!ov||!ov.classList.contains('open')||!g('bcDrop_bill'))return;
+  const items=(e.clipboardData&&e.clipboardData.items)||[];
+  for(let i=0;i<items.length;i++){ if(items[i].type&&items[i].type.indexOf('image/')===0){ _bcFileChosen('bill',items[i].getAsFile()); e.preventDefault(); break; } }
+});
+
+function dmOpenBillCheck(){
+  if(!_dmLot||!_dmLot._id){toast('Chưa chọn lô hàng','error');return;}
+  let d=null; try{ d=dmGetData(); }catch(e){}
+  if(!d){toast('Chưa có dữ liệu SI của lô','error');return;}
+  window._bcState={billFile:null,siFile:null,result:null,siSnap:_bcSiFromDm(d)};
+  g('billChkOv').innerHTML=_bcModalHtml(d);
+  openOv('billChkOv');
+}
+window.dmOpenBillCheck=dmOpenBillCheck;
+
+function _bcRun(){
+  const st=window._bcState; if(!st||!st.billFile){toast('Chưa chọn file bill','error');return;}
+  if(!(window.firebase&&firebase.functions)){toast('Chưa tải được Firebase Functions — tải lại trang (Ctrl+F5) rồi thử lại','error');return;}
+  let d=null; try{ d=dmGetData(); }catch(e){}
+  if(!d){toast('Chưa có dữ liệu SI của lô','error');return;}
+  const siSnap=_bcSiFromDm(d); st.siSnap=siSnap;
+  let fn;
+  try{ fn=firebase.app().functions(BC_REGION).httpsCallable(BC_FN,{timeout:170000}); }
+  catch(e){toast('Không khởi tạo được kết nối AI — tải lại trang rồi thử lại','error');return;}
+  const payload={billB64:st.billFile.b64,billMime:st.billFile.mime};
+  if(st.siFile){ payload.siB64=st.siFile.b64; payload.siMime=st.siFile.mime; }
+  else payload.si=JSON.stringify(siSnap).slice(0,24000);
+  setLoading(true,'AI đang đọc bill và đối chiếu với SI... (khoảng 15–60 giây)');
+  fn(payload).then(function(res){
+    setLoading(false);
+    const data=(res&&res.data)||{};
+    if(!data.bill){toast('AI không đọc được bill — thử file rõ hơn','error');return;}
+    const bill=_bcNormExtract(data.bill);
+    const siSide=(st.siFile&&data.siFile)?Object.assign(_bcNormExtract(data.siFile),{source:'File SI: '+st.siFile.name}):siSnap;
+    if(st.siFile&&!data.siFile){toast('AI không đọc được file SI — đang dùng SI của Document Maker để đối chiếu','error');}
+    const cmp=_bcCompare(siSide,bill);
+    const notes=(Array.isArray(data.notes)?data.notes:[]).map(function(n){ const lv=String((n&&n.level)||'info').toLowerCase(); return {level:(lv==='error'||lv==='warn')?lv:'info',text:String((n&&n.text)||'').slice(0,400)}; }).filter(function(n){return n.text;});
+    st.result={cmp:cmp,notes:notes,bill:bill,si:siSide,siName:siSide.source||'Document Maker',at:Date.now()};
+    st.onlyDiff=false;
+    _bcRenderResult();
+  }).catch(function(err){
+    setLoading(false);
+    const code=String((err&&err.code)||'').replace('functions/','');
+    console.warn('billCheck lỗi:',code,err&&err.message);
+    if(code==='unauthenticated'||code==='permission-denied'){toast('Cần đăng nhập lại để dùng AI','error');return;}
+    if(code==='invalid-argument'){toast((err&&err.message)||'File không hợp lệ','error');return;}
+    if(code==='resource-exhausted'){toast((err&&err.message)||'Đã hết lượt quét AI hôm nay — liên hệ Admin để tăng hạn mức','error');return;}
+    if(code==='not-found'){toast('Chức năng Check bill chưa được cài trên máy chủ — Admin cần deploy lại Firebase Functions (xem HUONG_DAN.md)','error');return;}
+    toast('AI chưa sẵn sàng ('+(code||'lỗi')+') — thử lại sau ít phút; nếu vẫn lỗi báo Admin kiểm tra Firebase Function billCheck','error');
+  });
+}
+window._bcRun=_bcRun;
+
+function _bcCell(a,b,st){
+  // hiển thị "SI | Bill", tô nếu lệch
+  const x=_bcE(a==null?'':a), y=_bcE(b==null?'':b);
+  if(st==='ok')return x||y||'—';
+  return '<span class="'+(st==='warn'?'bc-wdiff':'bc-diff')+'">'+(x||'—')+'</span> <span style="color:var(--text-tertiary)">→</span> <span class="'+(st==='warn'?'bc-wdiff':'bc-diff')+'">'+(y||'—')+'</span>';
+}
+function _bcRenderResult(){
+  const st=window._bcState; const body=g('bcBody'); if(!st||!st.result||!body)return;
+  const R=st.result, c=R.cmp, cnt=c.counts, only=!!st.onlyDiff;
+  const nNote=R.notes.filter(function(n){return n.level!=='info';}).length;
+  const verdict=cnt.error?'error':((cnt.warn||nNote)?'warn':'ok');
+  const vTxt=cnt.error?('Có <b>'+cnt.error+'</b> điểm SAI KHÁC giữa Bill và SI — cần điều chỉnh trước khi chốt bill.'):((cnt.warn||nNote)?('Không có sai khác rõ ràng nhưng có <b>'+(cnt.warn+nNote)+'</b> điểm cần kiểm tra lại.'):'Bill khớp hoàn toàn với SI ở mọi tiêu chí đã kiểm tra.');
+  const vCol={ok:'#15803D',warn:'#B45309',error:'#B91C1C'}[verdict];
+  const rowsHtml=function(grp){
+    const list=c.rows.filter(function(r){return r.grp===grp&&(!only||r.status==='warn'||r.status==='error');});
+    if(!list.length)return '';
+    return '<div class="bc-grp"><i class="ti '+(grp==='Container'?'ti-container':'ti-list-details')+'"></i>'+_bcE(grp)+'</div>'
+      +'<div style="border:1px solid var(--border-light);border-radius:8px;background:#fff;overflow:auto"><table class="bc-t"><colgroup><col style="width:17%"/><col style="width:24%"/><col style="width:24%"/><col style="width:110px"/><col/></colgroup><thead><tr><th>Tiêu chí</th><th>SI</th><th>Bill</th><th>Kết quả</th><th>Ghi chú</th></tr></thead><tbody>'
+      +list.map(function(r){ return '<tr class="bc-r-'+r.status+'"><td style="font-weight:700">'+_bcE(r.field)+'</td><td>'+_bcE(r.si)+'</td><td>'+_bcE(r.bill)+'</td><td>'+_bcChip(r.status)+'</td><td style="color:var(--text-secondary)">'+_bcE(r.note)+'</td></tr>'; }).join('')
+      +'</tbody></table></div>';
+  };
+  const contList=c.conts.filter(function(x){return !only||x.status!=='ok';});
+  const contHtml=contList.length?('<div class="bc-grp"><i class="ti ti-box-multiple"></i>Từng container (SI '+c.nSi+' · Bill '+c.nBill+')</div>'
+    +'<div style="border:1px solid var(--border-light);border-radius:8px;background:#fff;overflow:auto"><table class="bc-t" style="min-width:900px"><colgroup><col style="width:19%"/><col style="width:14%"/><col style="width:11%"/><col style="width:10%"/><col style="width:14%"/><col style="width:110px"/><col/></colgroup><thead><tr><th>Container</th><th>Seal</th><th>Loại</th><th style="text-align:right">Kiện</th><th style="text-align:right">G.W (kg)</th><th>Kết quả</th><th>Ghi chú</th></tr></thead><tbody>'
+    +contList.map(function(x){
+      return '<tr class="bc-r-'+x.status+'"><td style="font-weight:700;letter-spacing:.2px">'+_bcCell(x.siNo,x.billNo,x.f.no)+'</td><td>'+_bcCell(x.siSeal,x.billSeal,x.f.seal)+'</td><td>'+_bcCell(x.siType,x.billType,x.f.type)+'</td>'
+        +'<td style="text-align:right">'+_bcCell(x.siPkg==null?'':_bcFmtN(x.siPkg),x.billPkg==null?'':_bcFmtN(x.billPkg),x.f.pkg)+'</td><td style="text-align:right">'+_bcCell(x.siGw==null?'':_bcFmtN(x.siGw),x.billGw==null?'':_bcFmtN(x.billGw),x.f.gw)+'</td>'
+        +'<td>'+_bcChip(x.status)+'</td><td style="color:var(--text-secondary)">'+_bcE(x.note)+'</td></tr>'; }).join('')
+    +'</tbody></table></div>'):'';
+  const noteList=R.notes.filter(function(n){return !only||n.level!=='info';});
+  const notesHtml=noteList.length?('<div class="bc-grp"><i class="ti ti-sparkles"></i>Phát hiện thêm từ AI</div><div style="border:1px solid var(--border-light);border-radius:8px;background:#fff;padding:4px 12px">'
+    +noteList.map(function(n){return '<div style="display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--border-light);font-size:12.5px;line-height:1.5"><div style="flex:none;width:92px">'+_bcChip(n.level)+'</div><div>'+_bcE(n.text)+'</div></div>';}).join('').replace('border-top:1px solid var(--border-light);','')
+    +'</div>'):'';
+  body.innerHTML='<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid var(--border-light);border-left:4px solid '+vCol+';border-radius:8px;padding:10px 14px">'
+      +'<i class="ti '+(verdict==='ok'?'ti-circle-check':(verdict==='warn'?'ti-alert-triangle':'ti-alert-octagon'))+'" style="font-size:24px;color:'+vCol+'"></i>'
+      +'<div style="flex:1;min-width:240px"><div style="font-size:13.5px;font-weight:700;color:'+vCol+'">'+vTxt+'</div><div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">So với: '+_bcE(R.siName)+' · Bill: '+_bcE((st.billFile&&st.billFile.name)||'')+'</div></div>'
+      +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+_bcChip('ok',cnt.ok+' khớp')+_bcChip('warn',cnt.warn+' cần kiểm tra')+_bcChip('error',cnt.error+' sai khác')+'</div></div>'
+    +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px"><label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer"><input type="checkbox" id="bcOnlyDiff"'+(only?' checked':'')+' onchange="_bcToggleOnly(this.checked)"/> Chỉ hiện dòng lệch / cần kiểm tra</label><span style="flex:1"></span>'
+      +'<button class="btn sm" onclick="_bcCopyText()"><i class="ti ti-copy"></i> Sao chép danh sách sai khác</button>'
+      +'<button class="btn sm" onclick="_bcExportXlsx()"><i class="ti ti-file-spreadsheet"></i> Xuất Excel</button>'
+      +'<button class="btn sm" onclick="_bcAgain()"><i class="ti ti-refresh"></i> Kiểm tra lại / chọn bill khác</button></div>'
+    +rowsHtml('Thông tin chung')+contHtml+rowsHtml('Container')+notesHtml
+    +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:14px;line-height:1.5">Kết quả do AI đọc bill nên có thể sai ở chữ mờ/ảnh nhỏ — hãy đối chiếu lại các dòng tô màu với file bill gốc. App chỉ cảnh báo, không tự sửa SI hay dữ liệu lô.</div>';
+}
+function _bcToggleOnly(v){ const st=window._bcState; if(!st)return; st.onlyDiff=!!v; _bcRenderResult(); }
+window._bcToggleOnly=_bcToggleOnly;
+function _bcAgain(){ const st=window._bcState; if(!st)return; st.result=null; _bcRefreshStep1(); }
+window._bcAgain=_bcAgain;
+function _bcDiffLines(){
+  const st=window._bcState; if(!st||!st.result)return [];
+  const R=st.result, out=[];
+  R.cmp.rows.forEach(function(r){ if(r.status==='warn'||r.status==='error')out.push('['+(r.status==='error'?'SAI KHÁC':'KIỂM TRA')+'] '+r.field+': SI "'+r.si+'" / Bill "'+r.bill+'"'+(r.note?' — '+r.note:'')); });
+  R.cmp.conts.forEach(function(x){ if(x.status!=='ok')out.push('['+(x.status==='error'?'SAI KHÁC':'KIỂM TRA')+'] Cont '+(x.siNo||x.billNo)+': '+x.note); });
+  R.notes.forEach(function(n){ if(n.level!=='info')out.push('['+(n.level==='error'?'SAI KHÁC':'KIỂM TRA')+'] (AI) '+n.text); });
+  return out;
+}
+function _bcCopyText(){
+  const lines=_bcDiffLines();
+  const txt=lines.length?('Check bill — các điểm cần điều chỉnh:\n'+lines.map(function(l,i){return (i+1)+'. '+l;}).join('\n')):'Check bill — không có điểm sai khác.';
+  const done=function(){toast('Đã sao chép '+lines.length+' điểm');};
+  try{ navigator.clipboard.writeText(txt).then(done,function(){ _bcCopyFallback(txt); done(); }); }catch(e){ _bcCopyFallback(txt); done(); }
+}
+function _bcCopyFallback(t){ const ta=document.createElement('textarea'); ta.value=t; ta.style.cssText='position:fixed;left:-9999px'; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy');}catch(e){} document.body.removeChild(ta); }
+window._bcCopyText=_bcCopyText;
+function _bcExportXlsx(){
+  const st=window._bcState; if(!st||!st.result)return;
+  const XL=window.XLSX; if(!XL){toast('Chưa tải được thư viện Excel','error');return;}
+  const R=st.result, lab={ok:'Khớp',warn:'Cần kiểm tra',error:'Sai khác',info:'Ghi chú'};
+  const a1=[['CHECK BILL — Bill vs SI'],['So với',R.siName],['File bill',(st.billFile&&st.billFile.name)||''],['Khớp / Cần kiểm tra / Sai khác',R.cmp.counts.ok+' / '+R.cmp.counts.warn+' / '+R.cmp.counts.error],[],['Nhóm','Tiêu chí','SI','Bill','Kết quả','Ghi chú']];
+  R.cmp.rows.forEach(function(r){a1.push([r.grp,r.field,r.si,r.bill,lab[r.status]||r.status,r.note]);});
+  R.notes.forEach(function(n){a1.push(['AI','Phát hiện thêm','','',lab[n.level]||n.level,n.text]);});
+  const a2=[['Cont SI','Cont Bill','Seal SI','Seal Bill','Loại SI','Loại Bill','Kiện SI','Kiện Bill','G.W SI','G.W Bill','Kết quả','Ghi chú']];
+  R.cmp.conts.forEach(function(x){a2.push([x.siNo,x.billNo,x.siSeal,x.billSeal,x.siType,x.billType,x.siPkg==null?'':x.siPkg,x.billPkg==null?'':x.billPkg,x.siGw==null?'':x.siGw,x.billGw==null?'':x.billGw,lab[x.status]||x.status,x.note]);});
+  const wb=XL.utils.book_new();
+  const s1=XL.utils.aoa_to_sheet(a1); s1['!cols']=[{wch:16},{wch:30},{wch:34},{wch:34},{wch:14},{wch:60}];
+  const s2=XL.utils.aoa_to_sheet(a2); s2['!cols']=[{wch:14},{wch:14},{wch:12},{wch:12},{wch:8},{wch:8},{wch:9},{wch:9},{wch:11},{wch:11},{wch:14},{wch:50}];
+  XL.utils.book_append_sheet(wb,s1,'Doi chieu'); XL.utils.book_append_sheet(wb,s2,'Container');
+  const lot=(typeof _dmLot!=='undefined'&&_dmLot)||{};
+  XL.writeFile(wb,'CheckBill_'+String(lot.jobNo||lot.bookingNo||'lo').replace(/[^A-Za-z0-9-]/g,'_')+'.xlsx');
+}
+window._bcExportXlsx=_bcExportXlsx;
 
 
 /* ═══ SAVED DOCUMENTS (Document tab) ═══ */
