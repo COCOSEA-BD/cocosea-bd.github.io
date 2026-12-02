@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 2.98';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 2.99';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -46205,7 +46205,9 @@ function dmPickLot(id,tt,targetBkArg){
   // Set mặc định ngày Contract/Invoice/PKL = ETD ngay lần đầu chọn lô
   // (trước đây các ngày này chỉ được set trong dmLoadSaved khi đã có docData,
   //  nên lô mới chưa tạo chứng từ lần nào sẽ để trống → phải tắt/mở lại mới có).
-  const _defDate=r.etd||new Date().toISOString().slice(0,10);
+  // A 2.99: mặc định = NGÀY ĐÓNG HÀNG SỚM NHẤT (Stuff date); không có thì ETD, rồi hôm nay
+  window._dmManual={c:false,i:false,p:false};
+  const _defDate=_dmEarliestStuff(_dmLot,targetBk)||r.etd||new Date().toISOString().slice(0,10);
   if(g('dm_cdate'))g('dm_cdate').value=_defDate;
   if(g('dm_idate'))g('dm_idate').value=_defDate;
   if(g('dm_pdate'))g('dm_pdate').value=_defDate;
@@ -46216,9 +46218,15 @@ function dmPickLot(id,tt,targetBkArg){
     const group=g('dm_billTypeGroup');
     if(group)Array.from(group.children).forEach(function(b){b.classList.toggle('on',b.dataset.val==='Surrendered');});
   })();
-  g('dm_cno').value=r.jobNo||'';
-  g('dm_ino').value=r.dnNo||'';
+  // A 2.99: Số Contract = Số Invoice = Số PKL (dùng chung 1 số; vẫn sửa tay được)
+  const _dmNo=((r.docData&&(r.docData.invoiceNo||r.docData.contractNo||r.docData.pklNo))||r.jobNo||'');
+  g('dm_cno').value=_dmNo;
+  g('dm_ino').value=_dmNo;
+  if(g('dm_pkl'))g('dm_pkl').value=_dmNo;
+  _dmBindShared();
+  // A 2.99: tên hàng tiếng Anh tự load theo tên hàng tiếng Việt đã chọn khi tạo lô
   g('dm_goods').value=(r.tenHang||'').toUpperCase();
+  _dmApplyCargoEn(_dmLot,false);
   if(r.pkgUnit&&!g('dm_unit').value)g('dm_unit').value=(r.pkgUnit||'BAGS').toUpperCase();
   g('dm_qty').value=r.vol?'':''; // user enters
 
@@ -46268,9 +46276,74 @@ function dmPickLot(id,tt,targetBkArg){
   // đúng từ nguồn chuẩn (bookingConts theo từng booking, đã dedup). docConts là snapshot
   // cũ lưu từ lần tạo document trước — nếu để nó ghi đè sẽ tái hiện dữ liệu cont bị trùng.
   // Các field khác của docData (ngày, hàng hóa, giá, cnee...) vẫn được load bình thường.
-  if(r.docData){setTimeout(function(){dmLoadSaved(r.docData,true);if(window._dmRenderSidebar)_dmRenderSidebar();},100);}
+  if(r.docData){setTimeout(function(){dmLoadSaved(r.docData,true);_dmBindShared();_dmApplyAutoDates(r,targetBk);_dmApplyCargoEn(_dmLot,true);if(window._dmRenderSidebar)_dmRenderSidebar();},100);}
   if(window._dmRenderSidebar)_dmRenderSidebar();
   if(g('dmSearchBoxWrap'))g('dmSearchBoxWrap').style.display='none'; // tự thu gọn ô tìm kiếm sau khi đã chọn lô
+}
+
+// ── A 2.99: mặc định cho Document Maker ──
+function _dmValidDate(v){return /^\d{4}-\d{2}-\d{2}$/.test(String(v||''))?String(v):'';}
+// Ngày đóng hàng sớm nhất: ngày đóng hàng của từng cont (tab Cont/Seal) + các ngày trong popup "Đóng hàng tại bãi"
+function _dmEarliestStuff(lot,targetBk){
+  const contD=(lot.containers||[]).map(function(c){return _dmValidDate(c.date);}).filter(Boolean);
+  const si=(lot.stuffInfo&&Array.isArray(lot.stuffInfo.dates))?lot.stuffInfo.dates:[];
+  const siD=si.map(function(d){return _dmValidDate(typeof d==='string'?d:(d&&d.date));}).filter(Boolean);
+  const pool=(targetBk&&contD.length)?contD:contD.concat(siD);
+  return pool.length?pool.slice().sort()[0]:'';
+}
+// Lô đã lưu docData: ngày nào người dùng chưa sửa tay → luôn theo ngày đóng hàng sớm nhất
+function _dmApplyAutoDates(r,targetBk){
+  const early=_dmEarliestStuff(_dmLot||r,targetBk);
+  if(!early)return;
+  const d=r.docData||{};
+  const man=d.dateManual||null;
+  const map={c:['dm_cdate','contractDate'],i:['dm_idate','invoiceDate'],p:['dm_pdate','pklDate']};
+  window._dmManual=window._dmManual||{c:false,i:false,p:false};
+  Object.keys(map).forEach(function(k){
+    const el=g(map[k][0]); if(!el)return;
+    const saved=d[map[k][1]]||d.date||'';
+    let manual;
+    if(man)manual=!!man[k];
+    else manual=!!saved&&saved!==(r.etd||'')&&saved!==early; // dữ liệu cũ: khác ETD (mặc định cũ) = đã sửa tay
+    window._dmManual[k]=manual;
+    if(!manual)el.value=early;
+  });
+}
+// Số Contract/Invoice/PKL đi cùng nhau: sửa 1 ô → 2 ô kia đổi theo. Khi người dùng sửa sang ô thứ 2 (hoặc các số đã lưu khác nhau) → tách, mỗi ô giữ số riêng
+function _dmBindShared(){
+  const ids=['dm_cno','dm_ino','dm_pkl'];
+  const vals=ids.map(function(id){const e=g(id);return e?e.value:'';});
+  window._dmLink={src:null,broken:!vals.every(function(v){return v===vals[0];})};
+  ids.forEach(function(id){
+    const el=g(id); if(!el||el._dmShared)return; el._dmShared=true;
+    el.addEventListener('input',function(){
+      const L=window._dmLink||(window._dmLink={src:null,broken:false});
+      if(L.broken)return;
+      if(L.src&&L.src!==id){L.broken=true;return;}
+      L.src=id;
+      ids.forEach(function(o){const y=g(o);if(y&&y!==el)y.value=el.value;});
+    });
+  });
+  [['dm_cdate','c'],['dm_idate','i'],['dm_pdate','p']].forEach(function(p){
+    const el=g(p[0]); if(!el||el._dmMan)return; el._dmMan=true;
+    el.addEventListener('input',function(){window._dmManual=window._dmManual||{};window._dmManual[p[1]]=true;});
+    el.addEventListener('change',function(){window._dmManual=window._dmManual||{};window._dmManual[p[1]]=true;});
+  });
+}
+// Tên hàng EN theo tên hàng VN của lô (Cài đặt › Tên hàng). upgradeSaved=true: đã có docData → chỉ đổi nếu đang là tên VN mặc định
+function _dmApplyCargoEn(lot,upgradeSaved){
+  const vn=String((lot&&lot.tenHang)||'').trim(); if(!vn)return;
+  const items=window._cargoNames||[]; const key=vn.toLowerCase();
+  let idx=items.findIndex(function(it){return String(it.name||'').trim().toLowerCase()===key;});
+  if(idx<0)return;
+  const it=items[idx]; const en=String(it.enName||'').trim(); if(!en)return;
+  const el=g('dm_goods'); if(!el)return;
+  const cur=String(el.value||'').trim().toUpperCase();
+  if(upgradeSaved&&cur&&cur!==vn.toUpperCase())return; // người dùng đã nhập/lưu tên khác → giữ
+  el.value=en.toUpperCase();
+  if(g('dm_specs')&&(!upgradeSaved||!g('dm_specs').value))g('dm_specs').value=it.specs||g('dm_specs').value;
+  if(it.hscode&&g('dm_hscode')&&(!upgradeSaved||!g('dm_hscode').value))g('dm_hscode').value=it.hscode;
+  const gs=g('dm_goodsSel'); if(gs)gs.value=String(idx);
 }
 
 function dmPickGoods(){
@@ -53349,6 +53422,7 @@ async function dmSaveData(){
     contractDate:g('dm_cdate')?.value||g('dm_idate')?.value||'',
     invoiceDate:g('dm_idate')?.value||'',
     pklDate:g('dm_pdate')?.value||g('dm_idate')?.value||'',
+    dateManual:Object.assign({c:false,i:false,p:false},window._dmManual||{}),
     pod:g('dm_pod')?.value||'',payTerm:g('dm_payterm')?.value||'ADV',cneeIdx:g('dm_cnee')?.value||'',
     billType:g('dm_billType')?.value||'Surrendered',
     goods:g('dm_goods')?.value||'',hscode:g('dm_hscode')?.value||'',specs:g('dm_specs')?.value||'',unit:g('dm_unit')?.value||'',
