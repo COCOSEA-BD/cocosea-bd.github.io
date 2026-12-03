@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 2.99';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.00';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -27234,6 +27234,39 @@ async function saveMyProfile(){
 }
 window.saveMyProfile=saveMyProfile;
 
+// ── A 3.00: kiểm tra hồ sơ users trước khi publish Firestore Rules siết chặt ──
+// Rules mới chỉ cho vào khi users có hồ sơ với docId = uid (chuẩn) hoặc docId = email thay '.' bằng '_' (kiểu cũ).
+// Hồ sơ có docId khác 2 dạng đó sẽ MẤT quyền truy cập khi siết Rules → liệt kê để Admin sửa trước.
+function userRulesCheck(){
+  const esc=function(x){return String(x==null?'':x).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});};
+  const rows=(cache.users||[]).map(function(u){
+    const id=u._docId||'', ek=String(u.email||'').replace(/\./g,'_');
+    let st,note;
+    if(id&&u.uid&&id===u.uid){st='ok';note='Chuẩn (docId = uid)';}
+    else if(id&&id===ek){st='old';note='Kiểu cũ (docId = email) — vẫn vào được và xem dữ liệu; Rules không nhận vai trò nên không ghi được (giống hiện tại). Nên tạo lại user bằng nút Thêm người dùng để chuyển sang chuẩn';}
+    else {st='bad';note='docId lạ ("'+esc(id)+'") — SẼ MẤT quyền truy cập khi siết Rules. Cần tạo lại hồ sơ (docId = uid) trước khi publish';}
+    return {u:u,st:st,note:note,blocked:u.active===false};
+  });
+  const nb=rows.filter(function(r){return r.st==='bad';}).length, no=rows.filter(function(r){return r.st==='old';}).length;
+  const col={ok:'var(--green)',old:'#B8860B',bad:'#C62828'}, lab={ok:'OK',old:'Cũ',bad:'LỖI'};
+  let ov=document.getElementById('urcOv'); if(ov)ov.remove();
+  ov=document.createElement('div'); ov.id='urcOv';
+  ov.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px';
+  ov.onclick=function(e){if(e.target===ov)ov.remove();};
+  ov.innerHTML='<div style="background:var(--bg-primary,#fff);color:var(--text-primary);border-radius:12px;max-width:780px;width:100%;max-height:88vh;overflow:auto;padding:18px 20px;box-shadow:0 12px 40px rgba(0,0,0,.3)">'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-weight:700;font-size:15px"><i class="ti ti-shield-check" style="color:var(--green)"></i> Kiểm tra hồ sơ trước khi siết Rules</div><button class="btn sm" onclick="document.getElementById(\'urcOv\').remove()">Đóng</button></div>'
+    +'<div style="font-size:12.5px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:'+(nb?'rgba(198,40,40,.08)':'rgba(15,110,86,.08)')+';color:'+(nb?'#C62828':'var(--green)')+';font-weight:600">'
+      +(nb?nb+' hồ sơ có docId lạ — KHÔNG nên publish Rules mới trước khi xử lý.':'Không có hồ sơ docId lạ — có thể publish Rules mới.')
+      +(no?' ('+no+' hồ sơ kiểu cũ vẫn vào được.)':'')+'</div>'
+    +'<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="text-align:left;padding:6px;border-bottom:1px solid var(--border-light)">Người dùng</th><th style="padding:6px;border-bottom:1px solid var(--border-light)">Kết quả</th><th style="text-align:left;padding:6px;border-bottom:1px solid var(--border-light)">Ghi chú</th></tr></thead><tbody>'
+    +rows.map(function(r){return '<tr><td style="padding:6px;border-bottom:1px solid var(--border-light)"><b>'+esc(r.u.name||r.u.email)+'</b><div style="color:var(--text-secondary);font-size:11px">'+esc(r.u.email)+' · '+esc(r.u.role||'')+(r.blocked?' · đã chặn':'')+'</div></td>'
+      +'<td style="padding:6px;border-bottom:1px solid var(--border-light);text-align:center;font-weight:700;color:'+col[r.st]+'">'+lab[r.st]+'</td>'
+      +'<td style="padding:6px;border-bottom:1px solid var(--border-light);font-size:11.5px;color:var(--text-secondary)">'+r.note+'</td></tr>';}).join('')
+    +'</tbody></table></div>';
+  document.body.appendChild(ov);
+}
+window.userRulesCheck=userRulesCheck;
+
 function renderUsers(){
   const pg=g('page-users');
   if(!can('manageUsers')){ renderMyProfileOnly(pg); return; }
@@ -27331,7 +27364,7 @@ function renderUsers(){
   pg.innerHTML=
     '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem">'
       +'<div><div style="font-weight:600;font-size:14px">Quản lý người dùng</div><div style="font-size:11px;color:var(--text-secondary);margin-top:2px">'+cache.users.length+' tài khoản</div></div>'
-      +'<div style="display:flex;gap:6px"><button class="btn sm" onclick="_mpOpenModal()" title="Xem lương, phụ cấp và gửi đơn nghỉ phép của chính bạn"><i class="ti ti-user-circle"></i> Hồ sơ của tôi</button><button class="btn sm" onclick="renderUsers()" title="Tải lại dữ liệu mới nhất"><i class="ti ti-refresh"></i> Refresh</button><button class="btn pri" onclick="openUserEdit(null)"><i class="ti ti-plus"></i> Thêm người dùng</button></div>'
+      +'<div style="display:flex;gap:6px"><button class="btn sm" onclick="_mpOpenModal()" title="Xem lương, phụ cấp và gửi đơn nghỉ phép của chính bạn"><i class="ti ti-user-circle"></i> Hồ sơ của tôi</button><button class="btn sm" onclick="userRulesCheck()" title="Kiểm tra hồ sơ người dùng trước khi siết Firestore Rules (A 3.00)"><i class="ti ti-shield-check"></i> Kiểm tra Rules</button><button class="btn sm" onclick="renderUsers()" title="Tải lại dữ liệu mới nhất"><i class="ti ti-refresh"></i> Refresh</button><button class="btn pri" onclick="openUserEdit(null)"><i class="ti ti-plus"></i> Thêm người dùng</button></div>'
     +'</div>'
 
     // User table
@@ -27718,7 +27751,28 @@ async function saveUser(){
       // Step 1: Create Firebase Auth account via a SECONDARY app instance,
       // so the current admin session is NOT replaced by the new user's session.
       let secApp=null;
+      // A 3.00: ưu tiên tạo tài khoản đăng nhập từ SERVER (Cloud Function adminCreateUser) — nhờ vậy có thể TẮT "đăng ký tự do"
+      // trong Firebase Authentication. Nếu function CHƯA deploy thì dùng cách cũ (cần đăng ký tự do còn bật).
+      let _viaFn=false;
       try{
+        const _fn=firebase.app().functions('asia-southeast1').httpsCallable('adminCreateUser',{timeout:30000});
+        const _rs=await _fn({email:email,password:pass,displayName:name});
+        if(_rs&&_rs.data&&_rs.data.uid){
+          uid=_rs.data.uid; _viaFn=true;
+          if(_rs.data.existed)toast('Email này đã có tài khoản đăng nhập từ trước — đã đặt lại mật khẩu theo mật khẩu bạn nhập và tạo lại hồ sơ.');
+        }
+      }catch(fe){
+        const fc=(fe&&fe.code)||'';
+        if(fc==='functions/not-found'||fc==='functions/unavailable'||fc==='functions/deadline-exceeded'||!fc||(fc==='functions/internal'&&String((fe&&fe.message)||'').toLowerCase()==='internal')){
+          console.warn('adminCreateUser chưa dùng được ('+fc+') → dùng cách tạo tài khoản cũ');
+          toast('Lưu ý: hàm adminCreateUser chưa được deploy — đang tạo tài khoản bằng cách cũ (cần để Firebase "đăng ký tự do" còn bật). Deploy hàm này rồi mới tắt đăng ký tự do.');
+        }else{
+          setLoading(false);
+          toast((fe&&fe.message)||'Không tạo được tài khoản đăng nhập','error');
+          return;
+        }
+      }
+      if(!_viaFn)try{
         secApp = firebase.apps.find(function(a){return a.name==='userCreator';}) || firebase.initializeApp(firebaseConfig, 'userCreator');
         const secAuth = secApp.auth();
         let cred;
