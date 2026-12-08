@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.05';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.06';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -8802,6 +8802,7 @@ async function saveDetailSvc(){
     if(!!pv.on!==!!nw.on)svcDiffLines.push((nw.on?'Bật':'Tắt')+' dịch vụ: '+svcName);
     if((parseFloat(pv.cost)||0)!==(parseFloat(nw.cost)||0))svcDiffLines.push(svcName+' — Đơn giá: '+((parseFloat(pv.cost)||0).toLocaleString())+' → '+((parseFloat(nw.cost)||0).toLocaleString())+' '+(nw.svcCur||''));
     if((pv.svcSupplier||'')!==(nw.svcSupplier||''))svcDiffLines.push(svcName+' — NCC: '+(pv.svcSupplier||'(trống)')+' → '+(nw.svcSupplier||'(trống)'));
+    if((pv.apPaidStatus||'unpaid')!==(nw.apPaidStatus||'unpaid'))svcDiffLines.push(svcName+' — Thanh toán NCC: '+_payStTxt(pv.apPaidStatus)+' → '+_payStTxt(nw.apPaidStatus)); // A 3.06
   });
   removedKeys.forEach(function(k){
     const svcMeta=SVCS.find(function(s){return s.key===k;});
@@ -18817,6 +18818,7 @@ function renderDebtReportV3(){
         +'<label>đến</label><input type="date" value="'+(v3.to||'')+'" onchange="window._debtV3.to=this.value" style="width:140px"/>'
         +'<button class="btn pri sm" onclick="renderTcBody()"><i class="ti ti-search"></i> Chạy báo cáo</button>'
         +'<button class="btn sm" onclick="window._debtV3=Object.assign(window._debtV3,{shipper:\'\',supplier:\'\',from:\'\',to:\'\'});renderTcBody()"><i class="ti ti-x"></i> Reset</button>'
+        +'<button class="btn sm" onclick="payAudit()" title="Dò lỗi trạng thái thanh toán của mọi lô (số tiền sót khi Chưa TT, lệch Sổ quỹ...)"><i class="ti ti-shield-check"></i> Kiểm tra TT</button>'
       +'</div>'
     +'</div>'
 
@@ -19746,6 +19748,7 @@ window._apSuggestAmount=_apSuggestAmount;
 
 function openPayStatusPopup(ctx){
   _psCtx=Object.assign({},ctx);
+  _psCtx.origStatus=ctx.status||'unpaid'; // A 3.06: trạng thái trước khi sửa — ghi vào Lịch sử
   // Dự phòng: nếu nơi gọi CHƯA tự tính suggestAmount, tự tính ở đây (đã bao gồm VAT) — đảm bảo
   // KHÔNG BAO GIỜ để trống ô Số tiền dẫn tới ghi 0đ hoặc thiếu VAT vào Sổ quỹ khi đánh dấu "Đã TT".
   if(_psCtx.suggestAmount==null||_psCtx.suggestAmount===0){
@@ -19900,7 +19903,8 @@ async function savePayStatusDetail(){
   const amountRaw=g('psAmount')?.value;
   // Để trống khi "Đã TT" = mặc định đủ số (theo gợi ý hiển thị) — trước đây bị bỏ trống thành 0,
   // khiến PDF/SOA (dựa vào số tiền) tính sai ra "Chưa TT" dù trạng thái đã là "Đã TT"
-  const amount=(amountRaw!==''&&amountRaw!=null)?(parseFloat(amountRaw)||0):(status==='paid'?(ctx.suggestAmount||0):0);
+  // A 3.06: "Chưa TT" ⇒ số tiền đã thu = 0 (trước đây ô số tiền giữ lại số cũ → Finance vẫn tính là đã thu)
+  const amount=status!=='paid'?0:((amountRaw!==''&&amountRaw!=null)?(parseFloat(amountRaw)||0):(ctx.suggestAmount||0));
 
   // A 2.67: hóa đơn VAT nhập kèm trong popup (chỉ phần "Có hóa đơn")
   let _viList=null;
@@ -20170,7 +20174,7 @@ async function savePayStatusDetail(){
     const _logTt=(ctx.type==='ap_cost')?ctx.tt:_psTt0;
     const _typeLabel={ap_svc:'Phải trả — Dịch vụ',ap_cost:'Phải trả — Costing',ap_popup:'Phải trả',ar_party_inv:'Phải thu — Có HĐ',ar_party_noinv:'Phải thu — Không HĐ',ar_party:'Phải thu'}[ctx.type]||'Thanh toán';
     const _partyTxt=ctx.party?(' ('+ctx.party+')'):'';
-    logLotEvent(_logId,_logTt,'pay','Cập nhật TT: '+_typeLabel+_partyTxt,status==='paid'?('Đã thanh toán'+(amount?' — '+Math.round(amount).toLocaleString()+' đ':'')):'Chưa thanh toán');
+    _logPayChange(_logId,_logTt,_typeLabel+_partyTxt+((ctx.label&&ctx.type!=='ar_party_inv'&&ctx.type!=='ar_party_noinv')?(' — '+ctx.label):''),ctx.origStatus,status,{amount:amount,date:date,bank:bank});
   }catch(e){toast('Lỗi: '+e.message,'error');}
   setLoading(false);
 }
@@ -27428,6 +27432,98 @@ function userRulesCheck(){
   document.body.appendChild(ov);
 }
 window.userRulesCheck=userRulesCheck;
+
+// ── A 3.06: DÒ LỖI TRẠNG THÁI THANH TOÁN (Finance › Công nợ › "Kiểm tra TT") ──
+// Quét mọi lô: số tiền còn sót khi Chưa TT, Đã TT nhưng số tiền 0, lệch với Sổ quỹ, dnPayStatus (cũ) lệch dnPayments.
+function _payAuditScan(){
+  const cashIds={}; (cache.cashTx||[]).forEach(function(t){cashIds[t._id]=t;});
+  const issues=[];
+  const add=function(r,tt,sev,kind,msg,fix){issues.push({id:r._id,tt:tt,job:r.bookingNo||r.jobNo||'',etd:r.etd||'',sev:sev,kind:kind,msg:msg,fix:fix||null});};
+  [['xuat',cache.xuat||[]],['nhap',cache.nhap||[]]].forEach(function(pair){
+    pair[1].forEach(function(r){
+      const tt=pair[0], dnPm=r.dnPayments||{};
+      Object.keys(dnPm).forEach(function(party){
+        const pe=dnPm[party]||{};
+        ['inv','noInv'].forEach(function(sec){
+          const p=pe[sec]; if(!p||!p.status)return;
+          const lab=(sec==='inv'?'Có HĐ':'Không HĐ')+' · '+party;
+          const amt=parseFloat(p.amount)||0;
+          if(p.status!=='paid'&&amt>0)add(r,tt,'err','amt','Phải thu '+lab+': trạng thái CHƯA TT nhưng còn số tiền đã thu '+Math.round(amt).toLocaleString()+' đ (nguyên nhân Finance hiện "Đã TT" còn tab Invoice hiện "Chưa TT")',{party:party,sec:sec});
+          if(p.status==='paid'&&!(amt>0))add(r,tt,'warn','paid0','Phải thu '+lab+': Đã TT nhưng số tiền đã thu = 0 (Finance sẽ hiện Chưa TT)');
+          if(p.status!=='paid'&&p.cashTxId&&cashIds[p.cashTxId])add(r,tt,'warn','cash','Phải thu '+lab+': Chưa TT nhưng vẫn còn giao dịch THU trong Sổ quỹ');
+          if(p.status==='paid'&&!p.cashTxId)add(r,tt,'info','nocash','Phải thu '+lab+': Đã TT nhưng chưa có giao dịch Sổ quỹ (chưa chọn tài khoản?)');
+        });
+        const invS=pe.inv&&pe.inv.status, noS=pe.noInv&&pe.noInv.status;
+        if((invS||noS)&&(r.dnPayStatus||{})[party]){
+          const should=((!invS||invS==='paid')&&(!noS||noS==='paid')&&(invS==='paid'||noS==='paid'))?'paid':'unpaid';
+          if(r.dnPayStatus[party]!==should)add(r,tt,'warn','legacy','Phải thu '+party+': trường TT cũ (dnPayStatus) = '+_payStTxt(r.dnPayStatus[party])+' lệch với chi tiết = '+_payStTxt(should),{party:party,legacy:should});
+        }
+      });
+      const svcs=r.svcs||{};
+      Object.keys(svcs).forEach(function(k){
+        const sv=svcs[k]; if(!sv||!sv.on||!sv.svcSupplier&&!(parseFloat(sv.cost)>0))return;
+        const nm=sv.customName||((SVCS.find(function(x){return x.key===k;})||{}).name)||k;
+        if(sv.apPaidStatus!=='paid'&&sv.apCashTxId&&cashIds[sv.apCashTxId])add(r,tt,'warn','apcash','Phải trả '+nm+': Chưa TT nhưng vẫn còn giao dịch CHI trong Sổ quỹ');
+        if(sv.apPaidStatus==='paid'&&!sv.apCashTxId&&(parseFloat(sv.cost)>0))add(r,tt,'info','apnocash','Phải trả '+nm+': Đã TT nhưng chưa có giao dịch Sổ quỹ');
+      });
+    });
+  });
+  return issues;
+}
+function payAudit(){
+  const issues=_payAuditScan();
+  const esc=function(x){return String(x==null?'':x).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});};
+  const col={err:'#C62828',warn:'#B8860B',info:'var(--text-secondary)'}, lab={err:'LỖI',warn:'Cảnh báo',info:'Lưu ý'};
+  const nErr=issues.filter(function(i){return i.sev==='err';}).length, nFix=issues.filter(function(i){return i.fix;}).length;
+  const isAdmin=currentProfile&&currentProfile.role==='admin';
+  window._payAuditIssues=issues;
+  let ov=document.getElementById('payAuditOv'); if(ov)ov.remove();
+  ov=document.createElement('div'); ov.id='payAuditOv';
+  ov.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px';
+  ov.onclick=function(e){if(e.target===ov)ov.remove();};
+  const order={err:0,warn:1,info:2};
+  const rowsH=issues.slice().sort(function(a,b){return order[a.sev]-order[b.sev]||(b.etd||'').localeCompare(a.etd||'');}).slice(0,400).map(function(i){
+    return '<tr style="cursor:pointer" onclick="document.getElementById(\'payAuditOv\').remove();openDetail(\''+i.id+'\',\''+i.tt+'\',\'invoice\')">'
+      +'<td style="padding:6px;border-bottom:1px solid var(--border-light);white-space:nowrap"><b>'+esc(i.job||'—')+'</b><div style="font-size:10.5px;color:var(--text-tertiary)">'+esc(i.etd)+'</div></td>'
+      +'<td style="padding:6px;border-bottom:1px solid var(--border-light);text-align:center;font-weight:700;color:'+col[i.sev]+';white-space:nowrap">'+lab[i.sev]+'</td>'
+      +'<td style="padding:6px;border-bottom:1px solid var(--border-light);font-size:11.5px">'+esc(i.msg)+(i.fix?' <span style="color:var(--green);font-weight:600">· có thể tự sửa</span>':'')+'</td></tr>';
+  }).join('');
+  ov.innerHTML='<div style="background:var(--bg-primary,#fff);color:var(--text-primary);border-radius:12px;max-width:960px;width:100%;max-height:88vh;overflow:auto;padding:18px 20px;box-shadow:0 12px 40px rgba(0,0,0,.3)">'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-weight:700;font-size:15px"><i class="ti ti-shield-check" style="color:var(--green)"></i> Kiểm tra trạng thái thanh toán</div>'
+    +'<button class="btn sm" onclick="document.getElementById(\'payAuditOv\').remove()"><i class="ti ti-x"></i></button></div>'
+    +'<div style="font-size:12.5px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:'+(nErr?'rgba(198,40,40,.08)':'rgba(15,110,86,.08)')+';color:'+(nErr?'#C62828':'var(--green)')+';font-weight:600">'
+      +(issues.length?(issues.length+' mục cần xem ('+nErr+' lỗi). Bấm vào dòng để mở tab Invoice của lô.'):'Không phát hiện lỗi trạng thái thanh toán.')+'</div>'
+    +((nFix&&isAdmin)?'<div style="margin-bottom:10px"><button class="btn pri sm" onclick="payAuditFix()"><i class="ti ti-tool"></i> Tự sửa '+nFix+' mục (xóa số tiền sót khi Chưa TT, đồng bộ TT cũ)</button> <span style="font-size:11px;color:var(--text-tertiary)">Chỉ Admin. Mỗi mục sửa đều ghi vào Lịch sử lô.</span></div>':(nFix?'<div style="font-size:11px;color:var(--text-tertiary);margin-bottom:8px">Có '+nFix+' mục tự sửa được — cần tài khoản Admin để bấm sửa.</div>':''))
+    +(issues.length?'<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="text-align:left;padding:6px;border-bottom:1px solid var(--border-light)">Lô / ETD</th><th style="padding:6px;border-bottom:1px solid var(--border-light)">Mức</th><th style="text-align:left;padding:6px;border-bottom:1px solid var(--border-light)">Chi tiết</th></tr></thead><tbody>'+rowsH+'</tbody></table>'+(issues.length>400?'<div style="font-size:11px;color:var(--text-tertiary);margin-top:6px">Hiển thị 400 mục đầu.</div>':''):'')
+    +'</div>';
+  document.body.appendChild(ov);
+}
+async function payAuditFix(){
+  const fixable=(window._payAuditIssues||[]).filter(function(i){return i.fix;});
+  if(!fixable.length)return;
+  if(!confirm('Tự sửa '+fixable.length+' mục?\n\n- Chưa TT còn số tiền → đặt số tiền = 0 (không đụng Sổ quỹ).\n- TT cũ lệch → đồng bộ theo chi tiết.\n\nMỗi lô sửa sẽ ghi vào Lịch sử.'))return;
+  const byLot={}; fixable.forEach(function(i){(byLot[i.tt+':'+i.id]=byLot[i.tt+':'+i.id]||[]).push(i);});
+  setLoading(true,'Đang sửa...'); let n=0,fail=0;
+  for(const key of Object.keys(byLot)){
+    const list=byLot[key], tt=list[0].tt, id=list[0].id;
+    const r=(cache[tt]||[]).find(function(x){return x._id===id;}); if(!r){fail++;continue;}
+    try{
+      const dnPm=JSON.parse(JSON.stringify(r.dnPayments||{})), leg=JSON.parse(JSON.stringify(r.dnPayStatus||{})); const notes=[];
+      list.forEach(function(i){
+        if(i.kind==='amt'&&dnPm[i.fix.party]&&dnPm[i.fix.party][i.fix.sec]){notes.push((i.fix.sec==='inv'?'Có HĐ':'Không HĐ')+' · '+i.fix.party+': xóa số tiền sót '+Math.round(dnPm[i.fix.party][i.fix.sec].amount||0).toLocaleString()+' đ (đang Chưa TT)'); dnPm[i.fix.party][i.fix.sec].amount=0;}
+        if(i.kind==='legacy'){notes.push('TT cũ '+i.fix.party+' → '+_payStTxt(i.fix.legacy)); leg[i.fix.party]=i.fix.legacy;}
+      });
+      await fsSet(colName(tt),id,{dnPayments:dnPm,dnPayStatus:leg,updatedAt:Date.now()});
+      r.dnPayments=dnPm; r.dnPayStatus=leg;
+      logLotEvent(id,tt,'pay','Tự sửa trạng thái TT (Kiểm tra TT)',notes.join('\n')); n++;
+    }catch(e){console.warn('payAuditFix',e);fail++;}
+  }
+  setLoading(false);
+  toast('Đã sửa '+n+' lô'+(fail?' ('+fail+' lỗi)':''));
+  payAudit();
+  try{renderTcBody();}catch(e){}
+}
+Object.assign(window,{payAudit,payAuditFix,_payAuditScan});
 
 function renderUsers(){
   const pg=g('page-users');
@@ -38222,6 +38318,13 @@ async function saveCosting(){
     };
   }).filter(function(it){return it.name||it.price;});
   const note=gC('costingNote')?.value||'';
+  // A 3.06: chốt diff trạng thái thanh toán TRƯỚC khi ghi (fsSet có thể cập nhật cache → mất bản cũ)
+  const _costPay=[];
+  { const _oldCostIt=(((r.costing||{}).items)||[]).map(function(o){return {id:o.id,apPaidStatus:o.apPaidStatus};});
+    savedItems.forEach(function(it){
+      const pv=_oldCostIt.find(function(o){return o.id&&o.id===it.id;});
+      if(pv&&(pv.apPaidStatus||'unpaid')!==(it.apPaidStatus||'unpaid'))_costPay.push((it.name||'Chi phí')+' — Thanh toán: '+_payStTxt(pv.apPaidStatus)+' → '+_payStTxt(it.apPaidStatus));
+    }); }
   // ═══ TỪ ĐÂY TRỞ ĐI: KHÔNG còn bất kỳ lệnh đọc DOM nào — chỉ còn các lệnh await ghi Firestore,
   // dùng biến LOCAL (_scId/_scTt/svcs/savedItems/note) đã chốt sẵn, an toàn tuyệt đối dù người dùng
   // có chuyển sang lô khác ngay sau khi hàm này bắt đầu await. ═══
@@ -38235,7 +38338,7 @@ async function saveCosting(){
     _tempCosting=null;
     window._tabDirty=false;
     toast('Đã lưu Costing');
-    logLotEvent(_scId,_scTt,'costing','Cập nhật Costing','Đã lưu dữ liệu costing');
+    logLotEvent(_scId,_scTt,'costing','Cập nhật Costing',_costPay.length?('Đã lưu dữ liệu costing\n'+_costPay.join('\n')):'Đã lưu dữ liệu costing');
     if(detailId===_scId && detailTt===_scTt){
       const fresh=cache[_scTt].find(x=>x._id===_scId)||{};
       renderDetailPanel(fresh,_scTt);
@@ -54680,6 +54783,20 @@ async function _syncPayToCashBook(opts){
   }
 }
 
+// A 3.06: mọi thay đổi trạng thái thanh toán đều ghi vào Lịch sử lô (cũ → mới, số tiền, ngày, tài khoản)
+function _payStTxt(st){return st==='paid'?'Đã TT':'Chưa TT';}
+function _logPayChange(lotId,tt,label,oldSt,newSt,o){
+  o=o||{};
+  const bankTxt=o.bank?(' · TK '+String(o.bank).replace(/^(co|pers|bank):/,'')):'';
+  const same=(oldSt||'unpaid')===(newSt||'unpaid');
+  const detail=(same?(_payStTxt(newSt||'unpaid')+' (giữ nguyên, cập nhật thông tin)'):(_payStTxt(oldSt||'unpaid')+' → '+_payStTxt(newSt||'unpaid')))
+    +((newSt==='paid'&&o.amount>0)?(' · '+Math.round(o.amount).toLocaleString()+' đ'):'')
+    +((newSt==='paid'&&o.date)?(' · ngày '+o.date):'')+((newSt==='paid')?bankTxt:'')
+    +(o.note?(' · '+o.note):'');
+  return logLotEvent(lotId,tt,'pay','Cập nhật TT: '+label,detail);
+}
+window._logPayChange=_logPayChange;
+
 async function logLotEvent(lotId, tt, type, action, detail){
   if(!lotId||!tt)return;
   const entry={ts:Date.now(), user:(currentUser&&currentUser.email)||'system', type:type||'update', action:action||'', detail:detail||''};
@@ -54749,7 +54866,8 @@ function _computeArRowStatus(r, filterShipper, sh, sp){
     if(pmd&&pmd.inv&&pmd.inv.status){
       // Có bản ghi RÕ RÀNG cho phần Có HĐ trong dnPayments mới — dùng trực tiếp, tin cậy tuyệt đối.
       hasInvRecord=true; if(pmd.inv.status!=='paid')invPaidAll=false;
-      paidYesVND+=pmd.inv.amount||0;
+      // A 3.06: CHỈ tính số tiền khi trạng thái là Đã TT — trước đây dòng "Chưa TT" còn sót số tiền cũ vẫn bị tính là đã thu
+      if(pmd.inv.status==='paid')paidYesVND+=pmd.inv.amount||0;
     } else if(!pmd&&legacyPay[pk]){
       // CHỈ dùng field dnPayStatus (legacy) khi lô này CHƯA TỪNG có cấu trúc dnPayments mới cho
       // party này (pmd hoàn toàn không tồn tại) — ví dụ lô cũ trước khi có tách Có HĐ/Không HĐ.
@@ -54761,7 +54879,7 @@ function _computeArRowStatus(r, filterShipper, sh, sp){
     }
     if(pmd&&pmd.noInv&&pmd.noInv.status){
       hasNoInvRecord=true; if(pmd.noInv.status!=='paid')noInvPaidAll=false;
-      paidNoVND+=pmd.noInv.amount||0;
+      if(pmd.noInv.status==='paid')paidNoVND+=pmd.noInv.amount||0;
     }
   });
   return {invPaid:hasInvRecord&&invPaidAll, noInvPaid:hasNoInvRecord&&noInvPaidAll, paidYesVND:paidYesVND, paidNoVND:paidNoVND};
@@ -55491,13 +55609,15 @@ async function _cnSaveBulkPay(){
         const sectionSel=g('blk_section_'+i)?.value||'both';
         const payInv=(sectionSel==='both'||sectionSel==='inv');
         const payNoInv=(sectionSel==='both'||sectionSel==='noinv');
-        let changed=false;
+        let changed=false, _oldBulkSt=null;
         for(const pk of usedKeys){
           if(!dnPm[pk])dnPm[pk]={};
           if(payInv&&row.amtYes>0){
             if(!dnPm[pk].inv)dnPm[pk].inv={};
+            if(_oldBulkSt===null)_oldBulkSt=dnPm[pk].inv.status||'unpaid';
             dnPm[pk].inv.status=status; dnPm[pk].inv.date=date; dnPm[pk].inv.bank=bank; dnPm[pk].inv.remark=remark;
-            if(amount>0)dnPm[pk].inv.amount=amount;
+            // A 3.06: Chưa TT ⇒ xóa số tiền đã thu; Đã TT mà để trống ⇒ lấy đủ số của phần Có HĐ
+            dnPm[pk].inv.amount=status!=='paid'?0:(amount>0?amount:((dnPm[pk].inv.amount>0)?dnPm[pk].inv.amount:row.amtYes));
             // Sync Sổ quỹ
             const txId=await _syncPayToCashBook({
               existingTxId:dnPm[pk].inv.cashTxId||null,status,txType:'thu',account:bank,amount:amount||row.amtYes,date,
@@ -55509,8 +55629,9 @@ async function _cnSaveBulkPay(){
           }
           if(payNoInv&&row.amtNo>0){
             if(!dnPm[pk].noInv)dnPm[pk].noInv={};
+            if(_oldBulkSt===null)_oldBulkSt=dnPm[pk].noInv.status||'unpaid';
             dnPm[pk].noInv.status=status; dnPm[pk].noInv.date=date; dnPm[pk].noInv.bank=bank; dnPm[pk].noInv.remark=remark;
-            if(amount>0)dnPm[pk].noInv.amount=amount;
+            dnPm[pk].noInv.amount=status!=='paid'?0:(amount>0?amount:((dnPm[pk].noInv.amount>0)?dnPm[pk].noInv.amount:row.amtNo));
             const txId2=await _syncPayToCashBook({
               existingTxId:dnPm[pk].noInv.cashTxId||null,status,txType:'thu',account:bank,amount:amount||row.amtNo,date,
               category:'Thu Debit Note — Không HĐ',description:(rFs.bookingNo||rFs.jobNo||row.id)+' — '+pk,
@@ -55534,6 +55655,7 @@ async function _cnSaveBulkPay(){
           if(cr){ if(changed)cr.dnPayments=dnPm; if(viNew)cr.vatInvoices=viNew; }
           if(viNew)invSynced++;
           saved++;
+          if(changed)_logPayChange(row.id,row.tt,'Phải thu — thanh toán hàng loạt'+(sectionSel==='inv'?' (Có HĐ)':(sectionSel==='noinv'?' (Không HĐ)':'')),_oldBulkSt||'unpaid',status,{amount:amount||(row.amtYes||0)+(row.amtNo||0),date:date,bank:bank,note:remark});
         }
       } else {
         // AP: cập nhật trạng thái thanh toán — dịch vụ (svcs), chi phí nhập tay (cost:) và hoa hồng COM/KB (comkb:)
@@ -55579,6 +55701,7 @@ async function _apPayLine(row,o){
     const comKb=JSON.parse(JSON.stringify(rFs.comKb||{com:[],kb:[]}));
     const rows=comKb[kind]||[];
     if(!rows[idx])return 'skip';
+    const _oldS=rows[idx].apPaidStatus||'unpaid';
     const txId=await _syncPayToCashBook({
       existingTxId:rows[idx].apCashTxId||null,status,txType:'chi',account:bank,amount,date,
       category:'Trả nhà cung cấp — Hoa hồng '+String(kind).toUpperCase(),
@@ -55589,6 +55712,7 @@ async function _apPayLine(row,o){
     comKb[kind]=rows;
     await db.collection(colN).doc(row.id).set({comKb:comKb,updatedAt:Date.now()},{merge:true});
     if(cr)cr.comKb=comKb;
+    _logPayChange(row.id,row.tt,'Phải trả — Hoa hồng '+String(kind).toUpperCase()+' ('+(rows[idx].recipient||o.label||'')+')',_oldS,status,{amount:amount,date:date,bank:bank});
     return 'ok';
   }
   if(sk.indexOf('cost:')===0){
@@ -55596,6 +55720,7 @@ async function _apPayLine(row,o){
     const items=JSON.parse(JSON.stringify((rFs.costing||{}).items||[]));
     const idx=items.findIndex(function(it,i){return it.id===itemId||('idx_'+i)===itemId;});
     if(idx<0)return 'skip';
+    const _oldS=items[idx].apPaidStatus||'unpaid';
     const txId=await _syncPayToCashBook({
       existingTxId:items[idx].apCashTxId||null,status,txType:'chi',account:bank,amount,date,
       category:'Trả nhà cung cấp — '+(o.label||''),description:(items[idx].name||'Chi phí')+' — '+bk,
@@ -55604,10 +55729,12 @@ async function _apPayLine(row,o){
     items[idx].apPaidStatus=status; items[idx].apPaidDate=date; items[idx].apPaidBank=bank; items[idx].apCashTxId=txId;
     await db.collection(colN).doc(row.id).set({costing:Object.assign({},rFs.costing||{},{items:items,updatedAt:Date.now()}),updatedAt:Date.now()},{merge:true});
     if(cr&&cr.costing)cr.costing.items=items;
+    _logPayChange(row.id,row.tt,'Phải trả — Costing ('+(items[idx].name||'Chi phí')+')',_oldS,status,{amount:amount,date:date,bank:bank});
     return 'ok';
   }
   const svcs=JSON.parse(JSON.stringify(rFs.svcs||{}));
   if(!sk||!svcs[sk])return 'skip';
+  const _oldS2=svcs[sk].apPaidStatus||'unpaid';
   const txId=await _syncPayToCashBook({
     existingTxId:svcs[sk].apCashTxId||null,status,txType:'chi',account:bank,amount,date,
     category:'Trả nhà cung cấp — '+(o.label||''),
@@ -55625,6 +55752,7 @@ async function _apPayLine(row,o){
     if(o.remark)cr.svcs[sk].apRemark=o.remark;
     if(status==='paid')cr.svcs[sk].finish=true;
   }
+  _logPayChange(row.id,row.tt,'Phải trả — '+(svcs[sk].customName||o.label||sk),_oldS2,status,{amount:amount,date:date,bank:bank});
   return 'ok';
 }
 window._apPayLine=_apPayLine;
