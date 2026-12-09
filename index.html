@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.06';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.07';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -35799,7 +35799,9 @@ function renderSettings(){
       +'<i class="ti ti-chevron-'+(_bkOpen?'up':'down')+'" id="stg_icon_backup" style="font-size:13px;color:var(--text-tertiary)"></i>'
     +'</div>'
     +'<div id="stg_body_backup" style="display:'+(_bkOpen?'block':'none')+';padding:.25rem 1.1rem 1.25rem;border-top:1px solid var(--border-light)">'
-      +'<div style="font-size:12px;color:var(--text-secondary);margin-bottom:1rem">Xuất toàn bộ dữ liệu (lô hàng, đối tác, tàu, thu chi, giá cước...) ra file JSON. Có thể khôi phục khi cần hoặc chuyển sang môi trường khác.</div>'
+      +'<div style="font-size:12px;color:var(--text-secondary);margin-bottom:.5rem">Xuất toàn bộ dữ liệu (26 nhóm: lô hàng, đối tác, tàu, thu chi, công nợ, lương, tỷ giá, lệnh thanh toán, nghỉ phép, cấu hình, người dùng...) ra file JSON. Khôi phục có xem trước, chọn nhóm, và đối chiếu lại từng document sau khi ghi.</div>'
+      +'<div style="font-size:11px;color:var(--text-tertiary);margin-bottom:.75rem">Không gồm: tài khoản đăng nhập (Firebase Authentication) và file tải lên Firebase Storage — các file này giữ nguyên trên hệ thống, dữ liệu chỉ lưu đường dẫn.</div>'
+      +'<div id="backupLast" style="font-size:12px;margin-bottom:.75rem;min-height:16px"></div>'
       +'<div style="display:flex;gap:10px;flex-wrap:wrap">'
         +'<button class="btn pri" onclick="backupAllData()" style="background:#1a4b8c;border-color:#1a4b8c"><i class="ti ti-download"></i> Backup ngay</button>'
         +'<label class="btn" style="cursor:pointer"><i class="ti ti-upload"></i> Restore từ file...<input type="file" accept=".json" style="display:none" onchange="restoreAllData(this)"/></label>'
@@ -35909,6 +35911,7 @@ function renderSettings(){
   renderDeviceMgmtList();
   if(typeof renderSvcCatList==='function')renderSvcCatList();
   if(typeof _uiFillForm==='function')_uiFillForm(_uiCustomConfig);
+  if(window._settingsOpen&&window._settingsOpen.backup&&typeof _bkShowLast==='function')_bkShowLast();
 } // end renderSettings
 
 function _stgToggle(key){
@@ -35923,7 +35926,9 @@ function _stgToggle(key){
     if(key==='svc'&&typeof renderSvcCatList==='function')renderSvcCatList();
     if(key==='cargo'&&typeof renderCargoNamesList==='function')renderCargoNamesList();
     if(key==='acct'&&typeof renderAcctInfoList==='function')renderAcctInfoList();
-    if(key==='warehouse'&&typeof renderWarehouseList==='function')renderWarehouseList();  }
+    if(key==='warehouse'&&typeof renderWarehouseList==='function')renderWarehouseList();
+    if(key==='backup'&&typeof _bkShowLast==='function')_bkShowLast();
+  }
 }
 window._stgToggle=_stgToggle;
 
@@ -36319,59 +36324,170 @@ window.updateEtdCutoffs=updateEtdCutoffs;
 // ═══════════════════════════════════════════════════════
 //  BACKUP & RESTORE — toàn bộ dữ liệu Firestore
 // ═══════════════════════════════════════════════════════
+// A 3.07: đủ 26 nhóm dữ liệu (trước đây chỉ 12 → thiếu Lệnh thanh toán, Tỷ giá, Nghỉ phép, Ngày lễ, Booking request, Quyết toán, Thị trường, Lịch, Ghi chú, Tên đăng nhập, Thiết bị…)
 const BACKUP_COLLECTIONS=[
-  {name:'lots_xuat',   label:'Shipment List'},
+  {name:'lots_xuat',   label:'Shipment List (lô xuất)'},
   {name:'lots_nhap',   label:'Lô hàng nhập'},
   {name:'vessels',     label:'Tàu'},
   {name:'partners',    label:'Đối tác CRM'},
-  {name:'cashTransactions', label:'Thu chi'},
-  {name:'debtEntries', label:'Công nợ'},
-  {name:'payroll',     label:'Bảng lương'},
+  {name:'cashTransactions', label:'Thu chi (Sổ quỹ)'},
+  {name:'debtEntries', label:'Công nợ nhập tay'},
+  {name:'payroll',     label:'Bảng lương & thang lương'},
   {name:'ocean_rates', label:'Bảng giá cước'},
   {name:'quotes',      label:'Báo giá'},
   {name:'profiles',    label:'Hồ sơ người dùng'},
-  {name:'_config',     label:'Cấu hình'},
+  {name:'_config',     label:'Cấu hình hệ thống'},
   {name:'users',       label:'Người dùng'},
+  {name:'paymentRequests', label:'Lệnh thanh toán'},
+  {name:'fxRates',     label:'Bảng tỷ giá USD/VND'},
+  {name:'leaves',      label:'Đơn nghỉ phép'},
+  {name:'holidays',    label:'Ngày lễ / ngày nghỉ'},
+  {name:'booking_requests', label:'Booking request'},
+  {name:'financial_settlements', label:'Quyết toán tài chính'},
+  {name:'marketShippers', label:'Thị trường — Shipper'},
+  {name:'marketTransactions', label:'Thị trường — Giao dịch'},
+  {name:'calendarTasks', label:'Lịch công việc'},
+  {name:'personalCalendarTasks', label:'Lịch cá nhân'},
+  {name:'personalNotes', label:'Ghi chú cá nhân'},
+  {name:'usernameMap', label:'Tên đăng nhập'},
+  {name:'userDevices', label:'Thiết bị đăng nhập'},
+  {name:'_aiUsage',    label:'Lượt quét ảnh AI'},
 ];
+// Restore chế độ "Thay thế" KHÔNG bao giờ xóa các nhóm định danh / cấu hình này (tránh khóa người dùng khỏi hệ thống)
+const BACKUP_NO_DELETE={users:1,profiles:1,usernameMap:1,userDevices:1,_config:1,_aiUsage:1};
+// 2 doc thông tin của chính chức năng sao lưu — không đưa vào file backup
+const BACKUP_SKIP_DOCS={_config:{backupMeta:1,restoreLog:1}};
 
-async function backupAllData(){
+// Mã hóa kiểu dữ liệu đặc biệt của Firestore (Timestamp, GeoPoint, Bytes, Reference, NaN...) để JSON không làm mất kiểu
+function _bkEnc(v){
+  if(v===null||v===undefined)return null;
+  const T=typeof v;
+  if(T==='number'){
+    if(isNaN(v))return {__bk:'num',v:'NaN'};
+    if(!isFinite(v))return {__bk:'num',v:v>0?'Inf':'-Inf'};
+    return v;
+  }
+  if(T!=='object')return v;
+  const FS=(typeof firebase!=='undefined'&&firebase.firestore)||{};
+  if(FS.Timestamp&&v instanceof FS.Timestamp)return {__bk:'ts',s:v.seconds,n:v.nanoseconds};
+  if(v instanceof Date)return {__bk:'date',t:v.getTime()};
+  if(FS.GeoPoint&&v instanceof FS.GeoPoint)return {__bk:'geo',lat:v.latitude,lng:v.longitude};
+  if(FS.Blob&&v instanceof FS.Blob)return {__bk:'bytes',b64:v.toBase64()};
+  if(FS.DocumentReference&&v instanceof FS.DocumentReference)return {__bk:'ref',path:v.path};
+  if(Array.isArray(v))return v.map(_bkEnc);
+  const o={};
+  Object.keys(v).forEach(function(k){if(v[k]!==undefined)o[k]=_bkEnc(v[k]);});
+  return o;
+}
+function _bkDec(v,legacy){
+  if(v===null||typeof v!=='object')return v;
+  if(Array.isArray(v))return v.map(function(x){return _bkDec(x,legacy);});
+  const FS=(typeof firebase!=='undefined'&&firebase.firestore)||{};
+  if(typeof v.__bk==='string'){
+    switch(v.__bk){
+      case 'num':return v.v==='NaN'?NaN:(v.v==='Inf'?Infinity:-Infinity);
+      case 'ts':return FS.Timestamp?new FS.Timestamp(v.s,v.n):new Date(v.s*1000+Math.floor(v.n/1e6));
+      case 'date':return new Date(v.t);
+      case 'geo':return FS.GeoPoint?new FS.GeoPoint(v.lat,v.lng):v;
+      case 'bytes':return (FS.Blob&&FS.Blob.fromBase64String)?FS.Blob.fromBase64String(v.b64):v;
+      case 'ref':return db.doc(v.path);
+    }
+  }
+  if(legacy){ // file cũ (v1/v2): Timestamp bị JSON hóa thành {seconds,nanoseconds}
+    const ks=Object.keys(v).sort().join(',');
+    if((ks==='nanoseconds,seconds'||ks==='_nanoseconds,_seconds')&&FS.Timestamp){
+      const sec=v.seconds!==undefined?v.seconds:v._seconds, ns=v.nanoseconds!==undefined?v.nanoseconds:v._nanoseconds;
+      if(typeof sec==='number'&&typeof ns==='number')return new FS.Timestamp(sec,ns);
+    }
+  }
+  const o={}; Object.keys(v).forEach(function(k){o[k]=_bkDec(v[k],legacy);}); return o;
+}
+// Chuỗi chuẩn hóa (khóa sắp xếp) để so sánh nội dung — Firestore không giữ thứ tự khóa
+function _bkCanon(v){
+  if(v===null||typeof v!=='object')return JSON.stringify(v);
+  if(Array.isArray(v))return '['+v.map(_bkCanon).join(',')+']';
+  return '{'+Object.keys(v).sort().map(function(k){return JSON.stringify(k)+':'+_bkCanon(v[k]);}).join(',')+'}';
+}
+const _bkEsc=function(x){return String(x==null?'':x).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});};
+
+// Đọc dữ liệu TỪ SERVER (không dùng cache offline → không bao giờ backup thiếu mà không biết)
+async function _bkCollect(names,onProgress){
+  const list=BACKUP_COLLECTIONS.filter(function(c){return !names||names.indexOf(c.name)>=0;});
+  const meta={version:3,appName:'COCOSEA',appBuild:window.APP_BUILD||'',createdAt:new Date().toISOString(),createdBy:(currentUser&&currentUser.email)||'',counts:{},failed:{}};
+  const cols={}; let total=0;
+  for(const col of list){
+    if(onProgress)onProgress(col);
+    try{
+      const snap=await db.collection(col.name).get({source:'server'});
+      const skip=BACKUP_SKIP_DOCS[col.name]||{};
+      const docs=[];
+      snap.docs.forEach(function(d){ if(skip[d.id])return; docs.push({id:d.id,data:_bkEnc(d.data())}); });
+      cols[col.name]=docs; meta.counts[col.name]=docs.length; total+=docs.length;
+    }catch(e){
+      cols[col.name]=[]; meta.counts[col.name]=0;
+      meta.failed[col.name]=(e&&e.message)||String(e);
+      console.warn('Backup lỗi:',col.name,e);
+    }
+  }
+  const head=JSON.stringify(meta);
+  const parts=[head.slice(0,-1)+',"collections":{'];
+  list.forEach(function(col,i){ parts.push((i?',':'')+JSON.stringify(col.name)+':'+JSON.stringify(cols[col.name])); });
+  parts.push('}}');
+  return {meta:meta,total:total,blob:new Blob(parts,{type:'application/json;charset=utf-8'}),failedNames:Object.keys(meta.failed)};
+}
+function _bkDownload(blob,filename){
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click();
+  setTimeout(function(){try{a.remove();URL.revokeObjectURL(url);}catch(e){}},15000);
+}
+function _bkStamp(){return new Date().toISOString().slice(0,19).replace(/:/g,'-').replace('T','_');}
+
+async function backupAllData(opts){
+  opts=(opts&&typeof opts==='object'&&!opts.target)?opts:{};
+  if(!(currentProfile&&currentProfile.role==='admin')){toast('Chỉ Admin mới được sao lưu dữ liệu','error');return null;}
   const btn=document.querySelector('[onclick="backupAllData()"]');
   const statusEl=g('backupStatus');
-  if(btn){btn.disabled=true;btn.innerHTML='<i class="ti ti-loader ti-spin"></i> Đang sao lưu...';}
-  if(statusEl)statusEl.innerHTML='<span style="color:var(--blue)">Đang đọc dữ liệu từ Firestore...</span>';
+  if(btn&&!opts.silent){btn.disabled=true;btn.innerHTML='<i class="ti ti-loader ti-spin"></i> Đang sao lưu...';}
+  if(statusEl)statusEl.innerHTML='<span style="color:var(--blue)">Đang đọc dữ liệu từ máy chủ Firestore...</span>';
   try{
-    const backup={version:2,createdAt:new Date().toISOString(),appName:'COCOSEA',collections:{}};
-    let totalDocs=0;
-    for(const col of BACKUP_COLLECTIONS){
-      try{
-        if(statusEl)statusEl.innerHTML=`<span style="color:var(--blue)">Đang backup: ${col.label}...</span>`;
-        const snap=await db.collection(col.name).get();
-        backup.collections[col.name]=snap.docs.map(d=>({_id:d.id,...d.data()}));
-        totalDocs+=snap.docs.length;
-      }catch(e){
-        backup.collections[col.name]=[];
-        console.warn('Backup skip:',col.name,e.message);
-      }
+    const res=await _bkCollect(opts.names||null,function(col){if(statusEl)statusEl.innerHTML='<span style="color:var(--blue)">Đang sao lưu: '+_bkEsc(col.label)+'...</span>';});
+    const filename='COCOSEA_'+(opts.prefix||'backup_')+_bkStamp()+'.json';
+    _bkDownload(res.blob,filename);
+    const nFail=res.failedNames.length;
+    const mb=(res.blob.size/1048576).toFixed(2);
+    if(statusEl){
+      statusEl.innerHTML=nFail
+        ?'<span style="color:var(--red)">⚠ Backup CHƯA ĐẦY ĐỦ — '+nFail+' nhóm đọc lỗi: <b>'+res.failedNames.map(function(n){var c=BACKUP_COLLECTIONS.find(function(x){return x.name===n;});return _bkEsc(c?c.label:n);}).join(', ')+'</b> (thường do thiếu quyền đọc trong Rules hoặc mất mạng). Đã lưu '+res.total+' documents / '+mb+' MB — file: <b>'+filename+'</b></span>'
+        :'<span style="color:var(--green)">✓ Backup đầy đủ '+Object.keys(res.meta.counts).length+' nhóm dữ liệu · '+res.total+' documents · '+mb+' MB — file: <b>'+filename+'</b></span>';
     }
-    // Download file
-    const json=JSON.stringify(backup,null,2);
-    const ts=new Date().toISOString().slice(0,19).replace(/:/g,'-').replace('T','_');
-    const filename=`COCOSEA_backup_${ts}.json`;
-    const blob=new Blob([json],{type:'application/json;charset=utf-8'});
-    const url=URL.createObjectURL(blob);
-    const a=document.createElement('a');
-    a.href=url;a.download=filename;a.click();
-    URL.revokeObjectURL(url);
-    if(statusEl)statusEl.innerHTML=`<span style="color:var(--green)">✓ Backup thành công! ${totalDocs} documents — file: <strong>${filename}</strong></span>`;
-    toast('Backup hoàn tất: '+totalDocs+' documents');
+    toast(nFail?('Backup chưa đầy đủ: '+nFail+' nhóm lỗi'):('Backup hoàn tất: '+res.total+' documents'),nFail?'error':undefined);
+    if(!opts.silent){
+      try{ await fsSet('_config','backupMeta',{at:Date.now(),by:(currentUser&&currentUser.email)||'',total:res.total,failed:res.failedNames,sizeMB:+mb,file:filename}); _bkShowLast(); }catch(e){}
+    }
+    res.filename=filename;
+    return res;
   }catch(e){
-    if(statusEl)statusEl.innerHTML=`<span style="color:var(--red)">✗ Lỗi backup: ${e.message}</span>`;
+    if(statusEl)statusEl.innerHTML='<span style="color:var(--red)">✗ Lỗi backup: '+_bkEsc(e.message)+'</span>';
     toast('Lỗi backup: '+e.message,'error');
+    return null;
   }finally{
-    if(btn){btn.disabled=false;btn.innerHTML='<i class="ti ti-download"></i> Backup ngay';}
+    if(btn&&!opts.silent){btn.disabled=false;btn.innerHTML='<i class="ti ti-download"></i> Backup ngay';}
   }
 }
 window.backupAllData=backupAllData;
+
+async function _bkShowLast(){
+  const el=g('backupLast'); if(!el)return;
+  try{
+    const snap=await db.collection('_config').doc('backupMeta').get();
+    if(!snap.exists){el.innerHTML='<span style="color:var(--red)">Chưa có bản backup nào được ghi nhận — hãy bấm "Backup ngay".</span>';return;}
+    const m=snap.data()||{}; const days=Math.floor((Date.now()-(m.at||0))/86400000);
+    const when=new Date(m.at||0).toLocaleString('vi-VN');
+    const late=days>=7;
+    el.innerHTML='<span style="color:'+(late||(m.failed&&m.failed.length)?'var(--red)':'var(--text-secondary)')+'">Backup gần nhất: <b>'+_bkEsc(when)+'</b> ('+(days<=0?'hôm nay':days+' ngày trước')+') · '+(m.total||0)+' documents · '+_bkEsc(m.by||'')+(late?' — <b>đã quá 7 ngày, nên backup lại</b>':'')+((m.failed&&m.failed.length)?' — <b>lần đó thiếu '+m.failed.length+' nhóm</b>':'')+'</span>';
+  }catch(e){el.innerHTML='<span style="color:var(--text-tertiary)">Không đọc được thông tin backup gần nhất.</span>';}
+}
+window._bkShowLast=_bkShowLast;
 
 // ─────────── BACKUP EXCEL THEO MỐC THỜI GIAN ───────────
 async function backupExcelByDate(){
@@ -36406,7 +36522,10 @@ async function backupExcelByDate(){
   // ── Sheet 2: Dịch vụ & chi phí ──
   const sheetSvc=[['Job ID','Booking No','Shipper','Dịch vụ','Party','Đơn giá bán','SL','ĐVT','Tiền tệ','VAT','Thành tiền (chưa VAT)','Invoice','Chi phí (cost)','NCC','TT thanh toán NCC']];
   // ── Sheet 3: Doanh thu Invoice (Debit Note) ──
-  const sheetInv=[['Job ID','Booking No','Shipper','Party','Dịch vụ','Số tiền','Tiền tệ','VAT','Có/Không HĐ','Trạng thái TT','Ngày TT']];
+  const sheetInv=[['Job ID','Booking No','Shipper','Party','Dịch vụ','Số tiền đã thu','Tiền tệ','VAT','Có/Không HĐ','Trạng thái TT','Ngày TT']];
+  // A 3.07: bổ sung Costing, COM/KB, Cont/Seal để file lưu trữ đầy đủ thông tin
+  const sheetCost=[['Job ID','Booking No','Shipper','Loại','Nội dung / Người nhận','NCC','Đơn giá','SL','Thành tiền','VAT','Tiền tệ','TT thanh toán','Ngày TT','Số HĐ']];
+  const sheetCont=[['Job ID','Booking No','Số booking','Số cont','Số seal','Số kiện','N.W','G.W','Tare']];
 
   lots.forEach(function(r){
     const shipperKey=r.shipper||r.supplier||'';
@@ -36429,6 +36548,21 @@ async function backupExcelByDate(){
         amt, sv.invoice||'', num(sv.cost)||'', sv.svcSupplier||'', sv.apPaidStatus||''
       ]);
     });
+    ((r.costing&&r.costing.items)||[]).forEach(function(it){
+      sheetCost.push([r.jobNo||'', r.bookingNo||'', shipperKey, 'Costing', it.name||'', it.partnerRef||'', num(it.price)||'', num(it.qty)||'', num(it.amt)||'', num(it.vatAmt)||'', it.cur||'', it.apPaidStatus==='paid'?'Đã TT':'Chưa TT', it.apPaidDate||'', it.invNo||'']);
+    });
+    ['com','kb'].forEach(function(kind){
+      ((r.comKb&&r.comKb[kind])||[]).forEach(function(row){
+        if(!row)return;
+        sheetCost.push([r.jobNo||'', r.bookingNo||'', shipperKey, kind==='com'?'Hoa hồng COM':'Hoa hồng KB', row.recipient||'', '', num(row.amount)||'', num(row.vol)||'', '', '', row.cur||'', row.apPaidStatus==='paid'?'Đã TT':'Chưa TT', row.apPaidDate||'', '']);
+      });
+    });
+    const bc=r.bookingConts||{}; let _contAdded=false;
+    Object.keys(bc).forEach(function(bk){
+      const lst=(bc[bk]&&(bc[bk].posContainers||bc[bk].containers))||[];
+      lst.forEach(function(c){ if(!c||!c.no)return; _contAdded=true; sheetCont.push([r.jobNo||'', r.bookingNo||'', bk, c.no||'', c.seal||'', num(c.pkg)||'', num(c.nw)||'', num(c.gw)||'', num(c.tare)||'']); });
+    });
+    if(!_contAdded)(r.containers||[]).forEach(function(c){ if(!c||!c.no)return; sheetCont.push([r.jobNo||'', r.bookingNo||'', '', c.no||'', c.seal||'', num(c.pkg)||'', num(c.nw)||'', num(c.gw)||'', num(c.tare)||'']); });
     // Doanh thu invoice theo dnPayments
     const dnPm=r.dnPayments||{};
     Object.keys(dnPm).forEach(function(party){
@@ -36448,6 +36582,8 @@ async function backupExcelByDate(){
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(sheetLots),'Lô hàng');
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(sheetSvc),'Dịch vụ & Chi phí');
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(sheetInv),'Doanh thu Invoice');
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(sheetCost),'Costing & COM-KB');
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(sheetCont),'Cont-Seal');
 
   const ts=new Date().toISOString().slice(0,10);
   const rangeLabel=(from||'dau')+'_'+(to||'nay');
@@ -36458,62 +36594,187 @@ async function backupExcelByDate(){
 }
 window.backupExcelByDate=backupExcelByDate;
 
+// ─────────── RESTORE (A 3.07): xem trước → chọn nhóm/chế độ → backup an toàn → ghi → ĐỐI CHIẾU từng document ───────────
+function _bkNormalize(backup){
+  const ver=backup.version||1, out={};
+  const names=BACKUP_COLLECTIONS.map(function(c){return c.name;});
+  let skipped=0, unknown=[];
+  Object.keys(backup.collections||{}).forEach(function(name){
+    if(names.indexOf(name)<0){unknown.push(name);return;}
+    const arr=backup.collections[name]||[]; const docs=[];
+    arr.forEach(function(d){
+      let id,raw;
+      if(ver>=3){id=d&&d.id;raw=d&&d.data;}
+      else if(d){id=d._id;raw=Object.assign({},d);delete raw._id;}
+      if(!id||raw===undefined||raw===null||typeof raw!=='object'){skipped++;return;}
+      docs.push({id:String(id),sz:JSON.stringify(raw).length,data:_bkDec(raw,ver<3)});
+    });
+    out[name]=docs;
+  });
+  return {ver:ver,cols:out,skipped:skipped,unknown:unknown};
+}
 async function restoreAllData(input){
   const file=input.files&&input.files[0];
   if(!file)return;
   input.value='';
-  const reader=new FileReader();
-  reader.onload=async function(e){
-    try{
-      const backup=JSON.parse(e.target.result);
-      if(!backup.collections||backup.version<1){toast('File backup không hợp lệ','error');return;}
-      // Confirm dialog
-      const colList=Object.keys(backup.collections);
-      const totalDocs=colList.reduce(function(s,k){return s+(backup.collections[k]||[]).length;},0);
-      const ok=confirm(
-        `⚠️ RESTORE DỮ LIỆU\n\n`+
-        `File: ${file.name}\n`+
-        `Ngày tạo: ${backup.createdAt||'?'}\n`+
-        `Collections: ${colList.join(', ')}\n`+
-        `Tổng: ${totalDocs} documents\n\n`+
-        `CẢNH BÁO: Thao tác này sẽ GHI ĐÈ tất cả dữ liệu hiện tại!\n\n`+
-        `Bấm OK để tiếp tục hoặc Cancel để hủy.`
-      );
-      if(!ok)return;
-      const statusEl=g('backupStatus');
-      if(statusEl)statusEl.innerHTML='<span style="color:var(--blue)">Đang khôi phục dữ liệu...</span>';
-      let restored=0;let errors=0;
-      for(const colName of colList){
-        const docs=backup.collections[colName]||[];
-        if(!docs.length)continue;
-        if(statusEl)statusEl.innerHTML=`<span style="color:var(--blue)">Đang restore: ${colName} (${docs.length} docs)...</span>`;
-        // Batch write (Firestore max 500 per batch)
-        const BATCH_SIZE=400;
-        for(let start=0;start<docs.length;start+=BATCH_SIZE){
-          const batch=db.batch();
-          const chunk=docs.slice(start,start+BATCH_SIZE);
-          chunk.forEach(function(doc){
-            const {_id,...data}=doc;
-            if(!_id)return;
-            const ref=db.collection(colName).doc(_id);
-            batch.set(ref,data);
-          });
-          try{await batch.commit();restored+=chunk.length;}
-          catch(batchErr){errors+=chunk.length;console.error('Restore batch error',colName,batchErr);}
-        }
-      }
-      if(statusEl)statusEl.innerHTML=`<span style="color:var(--green)">✓ Restore hoàn tất! ${restored} documents đã khôi phục${errors>0?' ('+errors+' lỗi)':''}</span>`;
-      toast(`Restore xong: ${restored} documents`);
-      // Reload data
-      setTimeout(function(){window.location.reload();},2000);
-    }catch(err){
-      toast('Lỗi đọc file backup: '+err.message,'error');
-      console.error(err);
-    }
-  };
-  reader.readAsText(file,'utf-8');
+  if(!(currentProfile&&currentProfile.role==='admin')){toast('Chỉ Admin mới được khôi phục dữ liệu','error');return;}
+  const text=await new Promise(function(res,rej){const fr=new FileReader();fr.onload=function(){res(fr.result);};fr.onerror=function(){rej(fr.error);};fr.readAsText(file,'utf-8');}).catch(function(e){toast('Không đọc được file: '+e.message,'error');return null;});
+  if(text===null)return;
+  let backup;
+  try{backup=JSON.parse(text);}catch(e){toast('File không phải JSON hợp lệ: '+e.message,'error');return;}
+  if(!backup||!backup.collections||typeof backup.collections!=='object'||!(backup.version>=1)){toast('File backup không hợp lệ (thiếu "collections")','error');return;}
+  const norm=_bkNormalize(backup);
+  const total=Object.keys(norm.cols).reduce(function(s,k){return s+norm.cols[k].length;},0);
+  if(!total){toast('File backup không có document nào','error');return;}
+  window._bkRst={file:file.name,backup:{version:backup.version,createdAt:backup.createdAt,createdBy:backup.createdBy,appBuild:backup.appBuild,counts:backup.counts||null,failed:backup.failed||{}},cols:norm.cols,skipped:norm.skipped,unknown:norm.unknown,ver:norm.ver,running:false};
+  _bkRstRender();
 }
 window.restoreAllData=restoreAllData;
+
+function _bkRstOv(){
+  let ov=g('bkRstOv');
+  if(!ov){
+    ov=document.createElement('div'); ov.id='bkRstOv';
+    ov.style.cssText='position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px';
+    document.body.appendChild(ov);
+  }
+  return ov;
+}
+function _bkRstClose(){ const st=window._bkRst; if(st&&st.running){toast('Đang restore — vui lòng chờ hoàn tất','error');return;} const ov=g('bkRstOv'); if(ov)ov.remove(); }
+function _bkRstUpdate(){
+  const any=BACKUP_COLLECTIONS.some(function(c){const el=g('bkc_'+c.name);return el&&el.checked;});
+  const ack=g('bkAck'), run=g('bkRstGo'); if(run)run.disabled=!(any&&ack&&ack.checked);
+}
+function _bkRstRender(){
+  const st=window._bkRst; if(!st)return;
+  const ov=_bkRstOv(); const b=st.backup;
+  const failed=Object.keys(b.failed||{});
+  const rows=BACKUP_COLLECTIONS.map(function(c){
+    const n=(st.cols[c.name]||[]).length, inFile=Object.prototype.hasOwnProperty.call(st.cols,c.name);
+    const fl=b.failed&&b.failed[c.name];
+    const status=fl?'<span style="color:var(--red)">lỗi khi backup — không có dữ liệu</span>':(!inFile?'<span style="color:var(--text-tertiary)">không có trong file</span>':(n?'':'<span style="color:var(--text-tertiary)">trống</span>'));
+    return '<tr><td style="padding:4px 6px;width:28px"><input type="checkbox" id="bkc_'+c.name+'" '+(n?'checked':'disabled')+' onchange="_bkRstUpdate()" style="width:auto;min-width:0;margin:0;padding:0"></td>'
+      +'<td style="padding:4px 6px">'+_bkEsc(c.label)+' <span style="color:var(--text-tertiary);font-size:10.5px">'+c.name+'</span></td>'
+      +'<td style="padding:4px 6px;text-align:right;font-variant-numeric:tabular-nums"><b>'+n.toLocaleString()+'</b></td><td style="padding:4px 6px;font-size:11px">'+status+'</td></tr>';
+  }).join('');
+  const total=Object.keys(st.cols).reduce(function(s,k){return s+st.cols[k].length;},0);
+  const warn=[];
+  if(failed.length)warn.push('File này được tạo khi '+failed.length+' nhóm đọc lỗi → <b>backup không đầy đủ</b>: '+failed.map(function(n){return _bkEsc(n);}).join(', '));
+  if(st.ver<3)warn.push('File định dạng cũ (v'+st.ver+') — kiểu ngày giờ Firestore (nếu có) được suy đoán khi khôi phục.');
+  if(st.unknown.length)warn.push('Bỏ qua nhóm không nhận diện: '+st.unknown.map(_bkEsc).join(', '));
+  if(st.skipped)warn.push('Bỏ qua '+st.skipped+' document thiếu ID/dữ liệu.');
+  ov.innerHTML='<div style="background:var(--bg-primary,#fff);color:var(--text-primary);border-radius:12px;max-width:760px;width:100%;max-height:90vh;overflow:auto;padding:18px 20px;box-shadow:0 12px 40px rgba(0,0,0,.3)">'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-weight:700;font-size:15px"><i class="ti ti-database-import" style="color:#1a4b8c"></i> Khôi phục dữ liệu từ file backup</div><button class="btn sm" onclick="_bkRstClose()"><i class="ti ti-x"></i></button></div>'
+    +'<div id="bkRstBody">'
+    +'<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">File: <b>'+_bkEsc(st.file)+'</b><br>Tạo lúc: <b>'+_bkEsc(b.createdAt?new Date(b.createdAt).toLocaleString('vi-VN'):'?')+'</b>'+(b.createdBy?' · bởi '+_bkEsc(b.createdBy):'')+(b.appBuild?' · bản '+_bkEsc(b.appBuild):'')+' · tổng <b>'+total.toLocaleString()+'</b> documents</div>'
+    +(warn.length?'<div style="font-size:12px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(184,134,11,.1);color:#8a6508">'+warn.map(function(w){return '• '+w;}).join('<br>')+'</div>':'')
+    +'<div style="font-weight:600;font-size:12.5px;margin:6px 0">1. Chọn nhóm dữ liệu cần khôi phục</div>'
+    +'<div style="max-height:260px;overflow:auto;border:1px solid var(--border-light);border-radius:8px"><table style="width:100%;border-collapse:collapse;font-size:12px"><tbody>'+rows+'</tbody></table></div>'
+    +'<div style="font-weight:600;font-size:12.5px;margin:12px 0 4px">2. Chế độ</div>'
+    +'<label style="display:block;font-size:12px;margin-bottom:3px"><input type="radio" name="bkMode" value="merge" checked style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> <b>Gộp (an toàn, khuyên dùng)</b> — ghi đè document trùng ID bằng bản trong file, GIỮ NGUYÊN document hiện có mà file không có.</label>'
+    +'<label style="display:block;font-size:12px"><input type="radio" name="bkMode" value="replace" style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> <b>Thay thế hoàn toàn</b> — như Gộp, rồi XÓA document hiện có mà file không có (đưa dữ liệu về đúng thời điểm backup). Không áp dụng cho Người dùng / Hồ sơ / Tên đăng nhập / Thiết bị / Cấu hình.</label>'
+    +'<div style="font-weight:600;font-size:12.5px;margin:12px 0 4px">3. An toàn</div>'
+    +'<label style="display:block;font-size:12px"><input type="checkbox" id="bkSafe" checked style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> Tự tải về bản backup dữ liệu HIỆN TẠI của các nhóm đã chọn trước khi ghi (để quay lại nếu restore nhầm)</label>'
+    +'<label style="display:block;font-size:12px;margin-top:4px"><input type="checkbox" id="bkAck" onchange="_bkRstUpdate()" style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> Tôi hiểu thao tác này ghi đè dữ liệu hiện tại; mọi người nên thoát hệ thống trong lúc khôi phục.</label>'
+    +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">Lưu ý: file backup KHÔNG gồm tài khoản đăng nhập (Firebase Authentication) và file tải lên Firebase Storage (ảnh/chứng từ) — chúng giữ nguyên trên hệ thống; dữ liệu chỉ lưu đường dẫn tới các file đó.</div>'
+    +'<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="_bkRstClose()">Hủy</button><button class="btn pri" id="bkRstGo" disabled onclick="_bkRstRun()"><i class="ti ti-database-import"></i> Bắt đầu khôi phục</button></div>'
+    +'</div></div>';
+}
+window._bkRstUpdate=_bkRstUpdate; window._bkRstClose=_bkRstClose; window._bkRstRender=_bkRstRender;
+
+async function _bkRstRun(){
+  const st=window._bkRst; if(!st||st.running)return;
+  const sel=BACKUP_COLLECTIONS.filter(function(c){const el=g('bkc_'+c.name);return el&&el.checked&&(st.cols[c.name]||[]).length;});
+  if(!sel.length)return;
+  const modeEl=document.querySelector('input[name="bkMode"]:checked'); const mode=modeEl?modeEl.value:'merge';
+  const safe=!!(g('bkSafe')&&g('bkSafe').checked);
+  st.running=true;
+  const body=g('bkRstBody');
+  const prog=function(t){ if(body)body.innerHTML='<div style="padding:24px 8px;text-align:center;font-size:13px"><i class="ti ti-loader ti-spin" style="font-size:22px;color:#1a4b8c"></i><div style="margin-top:10px">'+t+'</div><div style="margin-top:6px;font-size:11px;color:var(--text-tertiary)">Không đóng cửa sổ này.</div></div>'; };
+  const res={};
+  try{
+    if(safe){
+      prog('Đang sao lưu dữ liệu hiện tại (bản an toàn)...');
+      const sb=await backupAllData({silent:true,prefix:'TRUOC_RESTORE_',names:sel.map(function(c){return c.name;})});
+      if(!sb||sb.failedNames.length){
+        const okGo=confirm('Bản backup an toàn '+(sb?('thiếu '+sb.failedNames.length+' nhóm ('+sb.failedNames.join(', ')+')'):'không tạo được')+'.\n\nVẫn tiếp tục khôi phục?');
+        if(!okGo){st.running=false;_bkRstRender();return;}
+      }
+    }
+    for(const col of sel){
+      const name=col.name, docs=st.cols[name];
+      const r=res[name]={label:col.label,file:docs.length,written:0,failed:[],deleted:0,missing:0,mismatch:[],verified:0};
+      prog('Đang ghi: <b>'+_bkEsc(col.label)+'</b> ('+docs.length+' documents)...');
+      let batch=db.batch(), pending=[], bytes=0;
+      const flush=async function(){
+        if(!pending.length)return;
+        try{ await batch.commit(); r.written+=pending.length; }
+        catch(e){
+          for(const p of pending){ // cô lập document lỗi
+            try{ await db.collection(name).doc(p.id).set(p.data); r.written++; }
+            catch(e2){ r.failed.push({id:p.id,msg:(e2&&e2.message)||String(e2)}); }
+          }
+        }
+        batch=db.batch(); pending=[]; bytes=0;
+        prog('Đang ghi: <b>'+_bkEsc(col.label)+'</b> — '+r.written+'/'+docs.length);
+      };
+      for(const d of docs){
+        if(pending.length>=400||(pending.length&&bytes+d.sz>6000000))await flush();
+        batch.set(db.collection(name).doc(d.id),d.data); pending.push(d); bytes+=d.sz;
+      }
+      await flush();
+      if(mode==='replace'&&!BACKUP_NO_DELETE[name]){
+        prog('Đang dọn document thừa: <b>'+_bkEsc(col.label)+'</b>...');
+        const ids={}; docs.forEach(function(d){ids[d.id]=1;});
+        const skip=BACKUP_SKIP_DOCS[name]||{};
+        const cur=await db.collection(name).get({source:'server'});
+        const extra=cur.docs.filter(function(d){return !ids[d.id]&&!skip[d.id];});
+        for(let i=0;i<extra.length;i+=400){
+          const bt=db.batch(); const chunk=extra.slice(i,i+400);
+          chunk.forEach(function(d){bt.delete(db.collection(name).doc(d.id));});
+          try{ await bt.commit(); r.deleted+=chunk.length; }catch(e){ console.warn('Restore delete lỗi',name,e); }
+        }
+      }
+      // Đối chiếu: đọc lại từ SERVER và so từng document với file
+      prog('Đang đối chiếu: <b>'+_bkEsc(col.label)+'</b>...');
+      const back=await db.collection(name).get({source:'server'});
+      const got={}; back.docs.forEach(function(d){got[d.id]=_bkCanon(_bkEnc(d.data()));});
+      const failIds={}; r.failed.forEach(function(f){failIds[f.id]=1;});
+      docs.forEach(function(d){
+        if(failIds[d.id])return;
+        if(got[d.id]===undefined){r.missing++;return;}
+        if(got[d.id]===_bkCanon(_bkEnc(d.data)))r.verified++; else r.mismatch.push(d.id);
+      });
+    }
+    try{ await fsSet('_config','restoreLog',{at:Date.now(),by:(currentUser&&currentUser.email)||'',file:st.file,mode:mode,fileCreatedAt:st.backup.createdAt||'',collections:sel.map(function(c){return c.name;}),summary:Object.keys(res).map(function(k){return k+':'+res[k].written+'/'+res[k].file;})}); }catch(e){}
+    st.running=false;
+    _bkRstResult(res,mode);
+  }catch(e){
+    console.error('Restore lỗi',e); st.running=false;
+    if(body)body.innerHTML='<div style="padding:16px;color:var(--red);font-size:13px">✗ Restore bị dừng giữa chừng: '+_bkEsc(e.message)+'<br><br>Một phần dữ liệu có thể đã được ghi. Có thể chạy lại restore với cùng file (an toàn, vì ghi theo ID).</div><div style="text-align:right"><button class="btn" onclick="_bkRstClose()">Đóng</button></div>';
+    toast('Restore lỗi: '+e.message,'error');
+  }
+}
+window._bkRstRun=_bkRstRun;
+
+function _bkRstResult(res,mode){
+  const body=g('bkRstBody'); if(!body)return;
+  let bad=0, okAll=0, fileAll=0;
+  const rows=Object.keys(res).map(function(k){
+    const r=res[k]; const issues=r.failed.length+r.missing+r.mismatch.length; bad+=issues; okAll+=r.verified; fileAll+=r.file;
+    return '<tr><td style="padding:5px 6px">'+_bkEsc(r.label)+'</td><td style="padding:5px 6px;text-align:right">'+r.file+'</td><td style="padding:5px 6px;text-align:right">'+r.written+'</td>'
+      +(mode==='replace'?'<td style="padding:5px 6px;text-align:right">'+r.deleted+'</td>':'')
+      +'<td style="padding:5px 6px;text-align:right;color:'+(r.failed.length?'var(--red)':'inherit')+'">'+r.failed.length+'</td>'
+      +'<td style="padding:5px 6px;font-size:11.5px;color:'+(issues?'var(--red)':'var(--green)')+'">'+(issues?('⚠ '+(r.missing?r.missing+' thiếu · ':'')+(r.mismatch.length?r.mismatch.length+' lệch ('+r.mismatch.slice(0,3).map(_bkEsc).join(', ')+(r.mismatch.length>3?'…':'')+') ':'')+(r.failed.length?'· lỗi ghi: '+_bkEsc(r.failed[0].id)+' — '+_bkEsc(r.failed[0].msg):'')):'✓ khớp '+r.verified+'/'+r.file)+'</td></tr>';
+  }).join('');
+  body.innerHTML='<div style="font-size:13px;margin-bottom:10px;padding:9px 11px;border-radius:8px;font-weight:600;background:'+(bad?'rgba(198,40,40,.08)':'rgba(15,110,86,.08)')+';color:'+(bad?'#C62828':'var(--green)')+'">'
+    +(bad?('⚠ Restore xong nhưng còn '+bad+' document chưa khớp — xem bảng bên dưới'):('✓ Restore hoàn tất — đã đối chiếu lại từ máy chủ: '+okAll+'/'+fileAll+' documents khớp 100% với file backup'))+'</div>'
+    +'<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="text-align:left;border-bottom:1px solid var(--border-light)"><th style="padding:5px 6px">Nhóm</th><th style="padding:5px 6px;text-align:right">Trong file</th><th style="padding:5px 6px;text-align:right">Đã ghi</th>'+(mode==='replace'?'<th style="padding:5px 6px;text-align:right">Đã xóa</th>':'')+'<th style="padding:5px 6px;text-align:right">Lỗi ghi</th><th style="padding:5px 6px">Đối chiếu</th></tr></thead><tbody>'+rows+'</tbody></table>'
+    +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">Nếu người khác đang dùng hệ thống trong lúc restore, vài document có thể lệch do họ vừa sửa. Chạy lại restore với cùng file là an toàn.</div>'
+    +'<div style="text-align:right;margin-top:12px"><button class="btn pri" onclick="location.reload()"><i class="ti ti-refresh"></i> Tải lại ứng dụng</button></div>';
+  toast(bad?('Restore xong, còn '+bad+' document chưa khớp'):'Restore hoàn tất — đã đối chiếu khớp','' );
+  window._bkLastResult=res;
+}
 window.resetAllFilters=resetAllFilters;
 window.setQuickFilter=setQuickFilter;
 window.toggleSort=toggleSort;
