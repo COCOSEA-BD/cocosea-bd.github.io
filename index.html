@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.07';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.08';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -7898,7 +7898,7 @@ function _ocrContRunScan(){
       if(code==='invalid-argument'){ toast((err&&err.message)||'Ảnh không hợp lệ','error'); return; }
       if(code==='resource-exhausted'){ toast((err&&err.message)||'Đã hết lượt quét AI hôm nay — liên hệ Admin để tăng hạn mức, hoặc nhập tay','error'); return; }
       // not-found (chưa deploy) / unavailable / deadline-exceeded / internal ...
-      toast('AI chưa sẵn sàng ('+(code||'lỗi')+') — thử lại sau ít phút; nếu vẫn lỗi báo Admin kiểm tra Firebase Function ocrContScan','error');
+      toast(_aiErrMsg(err,'ocrContScan'),'error');
     });
   });
 }
@@ -9665,6 +9665,47 @@ function _bulkReadRows(){
 //   • Lô đã có (khớp booking)   → so sánh Cnee / POD / Vol / Số INV, CẢNH BÁO nếu lệch; mặc định KHÔNG sửa gì
 //   • Ô không chắc chắn (Cnee/POD không khớp hoặc khớp nhiều, AI không chắc, booking lạ) → tô vàng + chọn tay
 // Số INV → Document Maker › Số chứng từ (docData.invoiceNo / pklNo). Đơn giá + 4 cột ghi chú + chú đỏ → Ghi chú (remark).
+// A 3.08: thông báo lỗi AI nêu ĐÚNG nguyên nhân (hết credit / sai khóa / sai model / quá tải...) khi function trả về chi tiết
+function _aiErrMsg(err,fn){
+  const code=String((err&&err.code)||'').replace('functions/','');
+  const m=String((err&&err.message)||'');
+  const generic=!m||m==='internal'||m==='unavailable'||m==='AI tạm thời không phản hồi';
+  if((code==='failed-precondition'||code==='unavailable'||code==='internal')&&!generic)return 'AI lỗi: '+m;
+  return 'AI chưa sẵn sàng ('+(code||'lỗi')+') — thử lại sau ít phút; nếu vẫn lỗi báo Admin: Cài đặt › Người dùng & Bảo mật › "Kiểm tra kết nối AI" (hoặc xem log Firebase Function '+fn+')';
+}
+window._aiErrMsg=_aiErrMsg;
+function _aiStatusHelp(status,msg){
+  msg=String(msg||'');
+  if(/credit balance|billing/i.test(msg)||status===402)return 'Hết credit / chưa thanh toán → nạp thêm tại console.anthropic.com › Billing';
+  if(status===401||status===403)return 'Khóa API sai / bị thu hồi → tạo khóa mới, chạy: firebase functions:secrets:set ANTHROPIC_API_KEY rồi deploy lại functions';
+  if(status===404)return 'Tên model không tồn tại / chưa được cấp quyền → kiểm tra biến AI_MODEL, AI_MODEL_PLAN, AI_MODEL_BILL trong functions/.env';
+  if(status===429)return 'Bị giới hạn tốc độ → thử lại sau 1–2 phút';
+  if(status===529||status>=500)return 'Máy chủ Anthropic quá tải → thử lại sau ít phút';
+  if(status===400)return 'Anthropic từ chối yêu cầu: '+msg;
+  return 'Không kết nối được Anthropic: '+msg;
+}
+async function _aiHealthCheck(){
+  const out=g('aiHealthOut'); if(!out)return;
+  const esc=function(x){return String(x==null?'':x).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});};
+  out.innerHTML='<span style="color:var(--blue)">Đang gọi thử AI (mỗi model 1 câu rất ngắn)...</span>';
+  try{
+    const fn=firebase.app().functions(AI_OCR_REGION).httpsCallable('aiHealth',{timeout:60000});
+    const r=(await fn({})).data||{};
+    let h='<div style="font-weight:700;margin-bottom:4px">Kết quả kiểm tra kết nối AI</div>';
+    h+='<div>Khóa API (Secret ANTHROPIC_API_KEY): '+(r.keySet?'<b style="color:var(--green)">có</b> <span style="color:var(--text-tertiary)">'+esc(r.keyHint)+'</span>':'<b style="color:var(--red)">KHÔNG đọc được</b> → chạy firebase functions:secrets:set ANTHROPIC_API_KEY rồi deploy lại')+'</div>';
+    (r.models||[]).forEach(function(m){
+      h+='<div style="margin-top:3px">• <b>'+esc(m.model)+'</b> <span style="color:var(--text-tertiary)">('+esc((m.fns||[]).join(', '))+')</span>: '
+        +(m.ok?'<b style="color:var(--green)">hoạt động</b> · '+m.ms+' ms':'<b style="color:var(--red)">LỖI '+(m.status||'')+'</b> — '+esc(_aiStatusHelp(m.status,m.message))+(m.message?'<div style="font-size:11px;color:var(--text-tertiary);margin-left:12px">Anthropic trả: '+esc(m.message)+'</div>':''))+'</div>';
+    });
+    if(r.lastError){ const le=r.lastError; h+='<div style="margin-top:8px;font-size:11.5px;color:var(--text-secondary)">Lỗi AI gần nhất: <b>'+esc(le.fn||'')+'</b> · '+esc(le.model||'')+' · status '+esc(le.status||'?')+' · '+esc(le.at?new Date(le.at).toLocaleString('vi-VN'):'')+'<br>'+esc(le.message||'')+'</div>'; }
+    out.innerHTML=h;
+  }catch(e){
+    const code=String((e&&e.code)||'').replace('functions/','');
+    out.innerHTML='<span style="color:var(--red)">'+(code==='not-found'?'Chưa deploy hàm <b>aiHealth</b> — chạy <code>firebase deploy --only functions</code> với bản functions mới (gói A 3.08), hoặc xem log Firebase Console › Functions › planScan.':code==='permission-denied'?'Chỉ Admin mới kiểm tra được.':esc((e&&e.message)||code||'Lỗi không xác định'))+'</span>';
+  }
+}
+window._aiHealthCheck=_aiHealthCheck;
+
 const PLAN_FN='planScan';
 window._planState=null;
 
@@ -9747,7 +9788,7 @@ function _planStartScan(dataUrl){
         if(code==='invalid-argument'){toast((err&&err.message)||'Ảnh không hợp lệ','error');return;}
         if(code==='resource-exhausted'){toast((err&&err.message)||'Đã hết lượt quét AI hôm nay — liên hệ Admin để tăng hạn mức','error');return;}
         if(code==='not-found'){toast('Chưa cài hàm planScan trên Firebase — làm theo HUONG_DAN.md (firebase deploy --only functions)','error');return;}
-        toast('AI chưa sẵn sàng ('+(code||'lỗi')+') — thử lại sau ít phút; nếu vẫn lỗi báo Admin kiểm tra Firebase Function planScan','error');
+        toast(_aiErrMsg(err,'planScan'),'error');
       });
     });
   });
@@ -35773,8 +35814,9 @@ function renderSettings(){
     )
     +stgBox('aiscan','ti-photo','Giới hạn quét ảnh bằng AI',
       '<button class="btn pri" onclick="saveAiScanLimits()"><i class="ti ti-check"></i> Lưu giới hạn quét AI</button>'
-      +'<button class="btn sm" onclick="_aiLoadUsageToday()"><i class="ti ti-refresh"></i> Xem số ảnh đã quét hôm nay</button>',
-      _aiScanLimitsBodyHtml()
+      +'<button class="btn sm" onclick="_aiLoadUsageToday()"><i class="ti ti-refresh"></i> Xem số ảnh đã quét hôm nay</button>'
+      +'<button class="btn sm" onclick="_aiHealthCheck()" title="Gọi thử AI để biết lỗi do khóa API, hết credit hay sai model"><i class="ti ti-heartbeat"></i> Kiểm tra kết nối AI</button>',
+      _aiScanLimitsBodyHtml()+'<div id="aiHealthOut" style="margin-top:.75rem;font-size:12px;line-height:1.5"></div>'
     )
     +stgBox('devices','ti-devices','Quản lý thiết bị theo người dùng',
       '<button class="btn sm" onclick="renderDeviceMgmtList()"><i class="ti ti-refresh"></i> Tải lại</button>'
@@ -48634,7 +48676,7 @@ function _bcRun(){
     if(code==='invalid-argument'){toast((err&&err.message)||'File không hợp lệ','error');return;}
     if(code==='resource-exhausted'){toast((err&&err.message)||'Đã hết lượt quét AI hôm nay — liên hệ Admin để tăng hạn mức','error');return;}
     if(code==='not-found'){toast('Chức năng Check bill chưa được cài trên máy chủ — Admin cần deploy lại Firebase Functions (xem HUONG_DAN.md)','error');return;}
-    toast('AI chưa sẵn sàng ('+(code||'lỗi')+') — thử lại sau ít phút; nếu vẫn lỗi báo Admin kiểm tra Firebase Function billCheck','error');
+    toast(_aiErrMsg(err,'billCheck'),'error');
   });
 }
 window._bcRun=_bcRun;
