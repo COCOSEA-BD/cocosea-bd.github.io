@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.08';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.10';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -5929,6 +5929,7 @@ function renderDetailPanel(r,tt){
       sectionsHtml+='<div style="display:flex;gap:6px">';
       sectionsHtml+='<button class="btn" data-bk="'+bkNo+'" onclick="showKhaiEport(this.dataset.bk)" style="color:#2563EB;border-color:#2563EB"><i class="ti ti-file-export"></i> Khai Eport</button>';
       sectionsHtml+='<button class="btn" data-bk="'+bkNo+'" onclick="showCheckEport(this.dataset.bk)" style="color:#16A34A;border-color:#16A34A"><i class="ti ti-clipboard-check"></i> Check</button>';
+      sectionsHtml+='<button class="btn" data-bk="'+bkNo+'" onclick="openEportCompare(this.dataset.bk)" style="color:#0F766E;border-color:#0F766E" title="Đối chiếu dữ liệu Đăng ký xuất tàu trên eport với tab Cont/Seal này"><i class="ti ti-ship"></i> Đối chiếu eport</button>';
       sectionsHtml+='<button class="btn" data-bk="'+bkNo+'" onclick="showFumiReport(this.dataset.bk)" style="color:#EA580C;border-color:#EA580C"><i class="ti ti-spray"></i> Báo Fumi</button>';
       sectionsHtml+='<label class="btn" style="cursor:pointer;color:#0D9488;border-color:#0D9488"><i class="ti ti-table-import"></i> Excel<input type="file" accept=".xlsx,.xls" style="display:none" data-bk="'+bkNo+'" onchange="importContFromExcelBk(this)"/></label>';
       // v4.80: Ẩn nút "Quét ảnh" (OCR) ở tab Cont/Seal theo yêu cầu — giữ nguyên hàm openOcrContScan()
@@ -6018,6 +6019,7 @@ function renderDetailPanel(r,tt){
       +'<div style="display:flex;flex-direction:column;gap:7px">'
         +'<button class="btn" onclick="showKhaiEport()"><i class="ti ti-file-export"></i> Khai Eport</button>'
         +'<button class="btn" style="color:var(--green);border-color:var(--green)" onclick="showCheckEport()"><i class="ti ti-clipboard-check"></i> Check Eport</button>'
+        +'<button class="btn" style="color:#0F766E;border-color:#0F766E" onclick="openEportCompare()" title="Đối chiếu Đăng ký xuất tàu trên eport với tab Cont/Seal"><i class="ti ti-ship"></i> Đối chiếu eport</button>'
         +'<label class="btn" style="cursor:pointer"><i class="ti ti-table-import"></i> Nhập từ Excel<input type="file" accept=".xlsx,.xls" style="display:none" onchange="importContFromExcel(this)"/></label>'
         +'<button class="btn" style="color:var(--blue);border-color:var(--blue)" onclick="openDocMakerTab(detailId,detailTt,null)"><i class="ti ti-file-certificate"></i> Document Maker (tổng)</button>'
         +'<button class="btn pri" onclick="saveContSealAll()"><i class="ti ti-check"></i> Lưu</button>'
@@ -9665,6 +9667,8 @@ function _bulkReadRows(){
 //   • Lô đã có (khớp booking)   → so sánh Cnee / POD / Vol / Số INV, CẢNH BÁO nếu lệch; mặc định KHÔNG sửa gì
 //   • Ô không chắc chắn (Cnee/POD không khớp hoặc khớp nhiều, AI không chắc, booking lạ) → tô vàng + chọn tay
 // Số INV → Document Maker › Số chứng từ (docData.invoiceNo / pklNo). Đơn giá + 4 cột ghi chú + chú đỏ → Ghi chú (remark).
+// A 3.10: Cont/Seal — bước cuối "Đăng ký xuất tàu…" ngay trong app: popup xác nhận (tóm tắt + tích chọn cont + ô đồng ý) → Cloud Function eportRegister đọc lại eport, kiểm khớp rồi gửi đăng ký; eport hỏi thêm (tiếp tục / thông quan / điều khoản + Zalo) thì hiện lại cho người dùng đồng ý; ghi lịch sử lô + eportRegisterLog
+// A 3.09: Cont/Seal — nút "Đối chiếu eport" (1 nút trong app): Cloud Function eportCheck tự đăng nhập eport (secret EPORT_USER/EPORT_PASS), điền booking + cont đại diện + số phiếu XNB/EIR + MST + mã chi cục, đọc lưới cont → so với tab Cont/Seal (cont/seal, tờ khai, chi cục, MST, tàu/chuyến, cảng chuyển tải, POD, booking), Kiểm tra lại, Bỏ qua & tiếp tục (ghi lịch sử lô); KHÔNG tự bấm Đăng ký xuất tàu
 // A 3.08: thông báo lỗi AI nêu ĐÚNG nguyên nhân (hết credit / sai khóa / sai model / quá tải...) khi function trả về chi tiết
 function _aiErrMsg(err,fn){
   const code=String((err&&err.code)||'').replace('functions/','');
@@ -44750,6 +44754,598 @@ function _checkEportOpen(){
 }
 window._checkEportOpen=_checkEportOpen;
 
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   A 3.09 — ĐỐI CHIẾU eport (Đăng ký xuất tàu) ↔ tab Cont/Seal — 1 NÚT trong app
+   Bấm "Đối chiếu ngay": Cloud Function `eportCheck` (asia-southeast1) tự đăng nhập eport bằng tài khoản công ty
+   (Secret Manager EPORT_USER/EPORT_PASS, do người dùng tự đặt), tìm booking, điền cont đại diện + số phiếu XNB/EIR,
+   MST (CRM), mã chi cục (tab Cont/Seal), đọc lưới cont → app so với tab Cont/Seal (kể cả phần chưa Lưu) → báo lệch.
+   Kiểm tra lại / Bỏ qua & tiếp tục. KHÔNG bao giờ bấm "Đăng ký xuất tàu" thay người dùng.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const EPORT_URL_REG='https://eport.saigonnewport.com.vn/RegisterVesselExport';
+const EC_FN='eportCheck';
+
+function _ecEsc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function _ecAlnum(s){return String(s==null?'':s).toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/Đ/g,'D').replace(/[^A-Z0-9]/g,'');}
+function _ecDigits(s){return String(s==null?'':s).replace(/\D/g,'');}
+function _ecUniq(a){const seen={};return a.filter(function(x){if(!x||seen[x])return false;seen[x]=1;return true;});}
+// Cảng: "Qingdao, CN" → QINGDAO ; "CNTAO - QINGDAO" → QINGDAO
+function _ecPort(s){
+  s=String(s==null?'':s).split(',')[0];
+  s=s.replace(/^\s*[A-Za-z]{5}\s+-\s+/,'');
+  return _ecAlnum(s);
+}
+function _ecPortMatch(appPort,eName,eCode){
+  const a=_ecPort(appPort);
+  if(!a)return 'none';
+  const cands=[_ecPort(eName),_ecAlnum(eCode)].filter(Boolean);
+  let near=false;
+  for(let i=0;i<cands.length;i++){
+    const c=cands[i];
+    if(c===a)return 'ok';
+    if(c.length>=4&&a.length>=4&&(c.indexOf(a)>=0||a.indexOf(c)>=0))near=true;
+  }
+  return near?'near':'bad';
+}
+function _ecMstEq(a,b){
+  a=_ecDigits(a).replace(/^0+/,'');b=_ecDigits(b).replace(/^0+/,'');
+  return !!a&&a===b;
+}
+const _EC_STOP={CONG:1,TY:1,TNHH:1,CO:1,LTD:1,JSC:1,CP:1,CTY:1,CORP:1,COMPANY:1,LIMITED:1,PHAN:1,MTV:1,SAN:1,XUAT:1,NHAP:1,KHAU:1,THUONG:1,MAI:1,DICH:1,VU:1,VA:1,DAU:1,TU:1};
+function _ecTokens(s){
+  return _ecUniq(String(s==null?'':s).toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/Đ/g,'D').split(/[^A-Z0-9]+/).filter(function(t){return t.length>=3&&!_EC_STOP[t];}));
+}
+
+// Dữ liệu CocoFlow của 1 booking — đọc trực tiếp từ các ô trên tab Cont/Seal (kể cả chưa bấm Lưu)
+function _eportAppData(bkNo){
+  const r=(cache[detailTt]||[]).find(function(x){return x._id===detailId;})||{};
+  const bkKey=String(bkNo||'').replace(/[^a-zA-Z0-9]/g,'_');
+  const panel=(typeof _getContPanel==='function'&&_getContPanel())||document;
+  let conts=[];
+  const nos=panel.querySelectorAll('input.cno_'+bkKey);
+  if(nos.length){
+    nos.forEach(function(inp){
+      const i=inp.getAttribute('data-i');
+      const sealEl=panel.querySelector('input.cseal_'+bkKey+'[data-i="'+i+'"]');
+      const no=(inp.value||'').trim();
+      if(no)conts.push({no:no,seal:sealEl?(sealEl.value||'').trim():''});
+    });
+  }else{
+    conts=getBookingContainers(r,bkNo).map(function(c){return {no:c.no,seal:c.seal||''};});
+  }
+  let tk=[];
+  const box=g('tkhaiBox_'+bkKey);
+  if(box){
+    box.querySelectorAll('[data-tkhai]').forEach(function(row){
+      const sotk=(row.querySelector('.tk_sotk')||{}).value||'';
+      const macc=(row.querySelector('.tk_macc')||{}).value||'';
+      if(sotk.trim()||macc.trim())tk.push({sotk:sotk.trim(),macc:macc.trim()});
+    });
+  }else{
+    const bi=getBookingInfo(r,bkNo);
+    if(bi.soTkhai||bi.maChiCuc)tk=[{sotk:bi.soTkhai||'',macc:bi.maChiCuc||''}];
+  }
+  const shKey=r.shipper||r.supplier||'';
+  const sp=(cache.partners&&cache.partners[shKey])||{};
+  const bks=(r.bookings&&r.bookings.length)?r.bookings:[{bookingNo:r.bookingNo||'',vol:r.vol}];
+  const bk=bks.find(function(b){return b.bookingNo===bkNo;})||{};
+  return {
+    booking:bkNo||r.bookingNo||'',
+    vol:parseInt(bk.vol)||0,
+    conts:conts,
+    tk:tk,
+    vessel:r.vessel||'',
+    voy:r.voy||'',
+    pod:r.pod||'',
+    ts:(r.transships||[]).filter(function(p){return p&&p.port;}).map(function(p){return p.port;}),
+    mst:sp.mst||'',
+    shipperName:sp.fullname||sp.shortname||shKey||''
+  };
+}
+
+// So sánh dữ liệu CocoFlow (app) với ảnh chụp dữ liệu eport (snap) — hàm thuần, không đụng DOM
+function _eportCompare(app,snap){
+  const res={rows:[],conts:[],ok:0,warn:0,bad:0};
+  const eRows=(snap&&snap.rows)||[];
+  const form=(snap&&snap.form)||{};
+  function add(k,label,st,a,e,note){res.rows.push({k:k,label:label,st:st,app:a,eport:e,note:note||''});res[st]++;}
+
+  // 1) Booking
+  const eBooks=_ecUniq(eRows.map(function(x){return _ecAlnum(x.book);}));
+  const aBook=_ecAlnum(app.booking);
+  if(!eRows.length)add('booking','Số booking','bad',app.booking,'(eport chưa trả về lô hàng nào)','Chạy lại bước tìm kiếm trên eport.');
+  else if(eBooks.length===1&&eBooks[0]===aBook)add('booking','Số booking','ok',app.booking,eRows[0].book);
+  else add('booking','Số booking','bad',app.booking,_ecUniq(eRows.map(function(x){return x.book;})).join(', '),'Booking trên eport khác booking đang mở trong CocoFlow.');
+
+  // 2) Cont / Seal
+  const eMap={},eOrder=[];
+  eRows.forEach(function(x){const k=_ecAlnum(x.cont);if(!k)return;if(!eMap[k]){eMap[k]={cont:x.cont,seal:x.seal};eOrder.push(k);}});
+  const aSeen={};
+  app.conts.forEach(function(c){
+    const k=_ecAlnum(c.no);
+    if(!k)return;
+    if(aSeen[k]){res.conts.push({no:c.no,appSeal:c.seal,eSeal:'',st:'warn',note:'Cont bị nhập trùng trong CocoFlow'});res.warn++;return;}
+    aSeen[k]=1;
+    const e=eMap[k];
+    if(!e){res.conts.push({no:c.no,appSeal:c.seal,eSeal:'',st:'bad',note:'Chỉ có ở CocoFlow — eport không có cont này'});res.bad++;return;}
+    const sa=_ecAlnum(c.seal),se=_ecAlnum(e.seal);
+    if(!sa){res.conts.push({no:c.no,appSeal:c.seal,eSeal:e.seal,st:'bad',note:'CocoFlow chưa nhập seal'});res.bad++;}
+    else if(sa===se){res.conts.push({no:c.no,appSeal:c.seal,eSeal:e.seal,st:'ok',note:''});res.ok++;}
+    else{res.conts.push({no:c.no,appSeal:c.seal,eSeal:e.seal,st:'bad',note:'Seal khác nhau'});res.bad++;}
+  });
+  eOrder.forEach(function(k){
+    if(!aSeen[k]){res.conts.push({no:eMap[k].cont,appSeal:'',eSeal:eMap[k].seal,st:'bad',note:'Chỉ có ở eport — CocoFlow chưa có cont này'});res.bad++;}
+  });
+  const aN=Object.keys(aSeen).length,eN=eOrder.length;
+  if(!eN)add('count','Số lượng cont','bad',aN,0,'Eport không có cont nào.');
+  else if(aN===eN)add('count','Số lượng cont','ok',aN,eN,app.vol&&app.vol!==aN?('Lưu ý: Vol của booking = '+app.vol):'');
+  else add('count','Số lượng cont','bad',aN,eN,'Số cont hai bên không bằng nhau.');
+
+  // 3) Số tờ khai
+  const aTk=_ecUniq(app.tk.map(function(t){return _ecDigits(t.sotk);}));
+  const eTk=_ecUniq(eRows.map(function(x){return _ecDigits(x.tk);}));
+  if(!aTk.length)add('tk','Số tờ khai','bad','(chưa nhập)',eTk.join(', ')||'—','Tab Cont/Seal chưa có số tờ khai.');
+  else if(!eTk.length)add('tk','Số tờ khai','warn',aTk.join(', '),'(eport chưa có)','Eport chưa có số tờ khai đại diện cho lô này.');
+  else{
+    const miss=eTk.filter(function(t){return aTk.indexOf(t)<0;});
+    if(miss.length)add('tk','Số tờ khai','bad',aTk.join(', '),eTk.join(', '),'Tờ khai trên eport không có trong CocoFlow: '+miss.join(', '));
+    else add('tk','Số tờ khai','ok',aTk.join(', '),eTk.join(', '),aTk.length>eTk.length?'CocoFlow có thêm tờ khai khác — eport chỉ hiện số đại diện.':'');
+  }
+
+  // 4) Mã chi cục
+  const aMa=_ecUniq(app.tk.map(function(t){return _ecAlnum(t.macc);}));
+  const eMa=_ecAlnum(form.macc);
+  if(!eMa)add('macc','Mã chi cục','warn',aMa.join(', ')||'(chưa nhập)','(chưa chọn trên eport)','Chưa chọn mã chi cục trên eport.');
+  else if(!aMa.length)add('macc','Mã chi cục','bad','(chưa nhập)',form.macc,'Tab Cont/Seal chưa có mã chi cục.');
+  else if(aMa.indexOf(eMa)>=0)add('macc','Mã chi cục','ok',aMa.join(', '),form.macc);
+  else add('macc','Mã chi cục','bad',aMa.join(', '),form.macc,'Mã chi cục khác nhau.');
+
+  // 5) MST + tên doanh nghiệp theo MST
+  if(!_ecDigits(form.mst))add('mst','MST shipper','warn',app.mst||'(CRM chưa có)','(chưa nhập trên eport)','Chưa nhập MST trên eport.');
+  else if(!_ecDigits(app.mst))add('mst','MST shipper','bad','(CRM chưa có MST)',form.mst,'CRM chưa có MST của shipper.');
+  else if(_ecMstEq(app.mst,form.mst))add('mst','MST shipper','ok',app.mst,form.mst);
+  else add('mst','MST shipper','bad',app.mst,form.mst,'MST khác nhau.');
+  if(_ecDigits(form.mst)){
+    if(!form.custName)add('cust','Tên doanh nghiệp (eport theo MST)','warn',app.shipperName,'(eport chưa trả tên)','Eport chưa tìm thấy doanh nghiệp theo MST này (MST sai hoặc chưa tải xong).');
+    else{
+      const ta=_ecTokens(app.shipperName),tb=_ecTokens(form.custName);
+      const hit=ta.filter(function(t){return tb.indexOf(t)>=0;});
+      if(!ta.length||hit.length)add('cust','Tên doanh nghiệp (eport theo MST)','ok',app.shipperName,form.custName);
+      else add('cust','Tên doanh nghiệp (eport theo MST)','warn',app.shipperName,form.custName,'Tên khác nhau — kiểm tra lại MST.');
+    }
+  }
+
+  // 6) Tàu / chuyến
+  const eVes=_ecUniq(eRows.map(function(x){return (x.ves||'').trim();}));
+  const eVoy=_ecUniq(eRows.map(function(x){return (x.voy||'').trim();}));
+  const av=_ecAlnum(app.vessel),avoy=_ecAlnum(app.voy);
+  if(!av)add('ves','Tàu','warn','(chưa nhập)',eVes.join(', ')||'—','Lô chưa có tên tàu.');
+  else if(eVes.length&&eVes.every(function(v){const e=_ecAlnum(v);return e===av||(e.length>=4&&(e.indexOf(av)>=0||av.indexOf(e)>=0));}))add('ves','Tàu','ok',app.vessel,eVes.join(', '));
+  else add('ves','Tàu','bad',app.vessel,eVes.join(', ')||'—','Tên tàu khác nhau.');
+  if(!avoy)add('voy','Chuyến','warn','(chưa nhập)',eVoy.join(', ')||'—','Lô chưa có số chuyến.');
+  else if(eVoy.length&&eVoy.every(function(v){return _ecAlnum(v)===avoy;}))add('voy','Chuyến','ok',app.voy,eVoy.join(', '));
+  else add('voy','Chuyến','bad',app.voy,eVoy.join(', ')||'—','Số chuyến khác nhau.');
+
+  // 7) Cảng chuyển tải (eport: cột "Cảng chuyển tải") — tàu direct thì = POD
+  const ePods=_ecUniq(eRows.map(function(x){return (x.pod||x.podCode||'').trim();}));
+  const expectTs=app.ts.length?app.ts:[app.pod];
+  const eTsTxt=_ecUniq(eRows.map(function(x){return ((x.podCode||'')+(x.pod?' - '+x.pod:'')).trim();})).join(', ')||'—';
+  const aTsTxt=app.ts.length?app.ts.join(', '):((app.pod||'(chưa nhập)')+' (direct)');
+  if(!eRows.length)add('ts','Cảng chuyển tải','bad',aTsTxt,'—');
+  else{
+    let worst='ok';
+    eRows.forEach(function(x){
+      let best='bad';
+      expectTs.forEach(function(p){const m=_ecPortMatch(p,x.pod,x.podCode);if(m==='ok')best='ok';else if(m==='near'&&best!=='ok')best='near';});
+      if(best==='bad')worst='bad';else if(best==='near'&&worst==='ok')worst='near';
+    });
+    add('ts','Cảng chuyển tải',worst==='ok'?'ok':(worst==='near'?'warn':'bad'),aTsTxt,eTsTxt,
+      worst==='bad'?(app.ts.length?'Cảng chuyển tải trên eport khác danh sách chuyển tải của lô.':'Lô là tàu direct nên cảng chuyển tải phải = POD, nhưng eport khác.'):(worst==='near'?'Tên cảng gần giống — kiểm tra lại.':''));
+  }
+
+  // 8) Cảng đích (POD)
+  const eFp=_ecUniq(eRows.map(function(x){return (x.fpod||x.fpodCode||'').trim();}));
+  const eFpTxt=_ecUniq(eRows.map(function(x){return ((x.fpodCode||'')+(x.fpod?' - '+x.fpod:'')).trim();})).join(', ')||'—';
+  if(!app.pod)add('pod','Cảng đích (POD)','warn','(chưa nhập)',eFpTxt,'Lô chưa có POD.');
+  else if(!eRows.length)add('pod','Cảng đích (POD)','bad',app.pod,'—');
+  else{
+    let worst='ok';
+    eRows.forEach(function(x){const m=_ecPortMatch(app.pod,x.fpod,x.fpodCode);if(m==='bad')worst='bad';else if(m==='near'&&worst==='ok')worst='near';});
+    add('pod','Cảng đích (POD)',worst==='ok'?'ok':(worst==='near'?'warn':'bad'),app.pod,eFpTxt,worst==='bad'?'POD khác nhau.':(worst==='near'?'Tên cảng gần giống — kiểm tra lại.':''));
+  }
+
+  // 9) Đã đăng ký xuất tàu chưa?
+  const reg=eRows.filter(function(x){return String(x.reg||'').toUpperCase()==='Y';});
+  if(reg.length)add('reg','Trạng thái đăng ký','warn','—',reg.length+'/'+eRows.length+' cont đã đăng ký xuất tàu','Một số cont đã được đăng ký trước đó trên eport.');
+  return res;
+}
+
+// ── Trạng thái popup (giữ lại khi đóng/mở lại để "Kiểm tra lại" sau khi sửa tab Cont/Seal) ──
+window._ecState=window._ecState||{bk:null,snap:null,accepted:false,inp:{},rawErr:'',running:false,log:[]};
+
+function openEportCompare(bkNo){
+  let st=window._ecState;
+  if(!bkNo){
+    const r0=(cache[detailTt]||[]).find(function(x){return x._id===detailId;})||{};
+    bkNo=(r0.bookings&&r0.bookings[0]&&r0.bookings[0].bookingNo)||r0.bookingNo||'';
+  }
+  const key=detailId+'|'+(bkNo||'');
+  if(st.key!==key){window._ecState=st=Object.assign({},{bk:bkNo||'',snap:null,accepted:false,inp:{},rawErr:'',running:false,log:[],key:key,lotId:detailId,tt:detailTt});}
+  if(st.reg&&!st.reg.sending)st.reg=null;
+  const app=_eportAppData(bkNo);
+  if(st.inp.rep==null)st.inp.rep=(app.conts[0]&&app.conts[0].no)||'';
+  if(!st.inp.mode)st.inp.mode='eir';
+  if(st.inp.no==null)st.inp.no='';
+  _ecRender();
+  openOv('eportOv');
+}
+window.openEportCompare=openEportCompare;
+
+function _ecStBadge(st){
+  const m={ok:['#15803D','#DCFCE7','Khớp'],warn:['#B45309','#FEF3C7','Kiểm tra'],bad:['#B91C1C','#FEE2E2','Lệch']}[st]||['#475569','#E2E8F0','—'];
+  return '<span style="display:inline-block;min-width:54px;text-align:center;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:10px;color:'+m[0]+';background:'+m[1]+'">'+m[2]+'</span>';
+}
+
+function _ecRender(){
+  const st=window._ecState;
+  if(st.reg&&st.reg.stage)return _ecRenderReg();
+  const bkNo=st.bk;
+  const app=_eportAppData(bkNo);
+  const inp=st.inp;
+  let h='<div class="modal" style="max-width:900px;width:96vw;border-radius:14px;overflow:hidden;box-shadow:0 8px 32px rgba(0,0,0,.18);max-height:92vh;display:flex;flex-direction:column">'
+   +'<div style="background:#0F766E;padding:12px 18px;display:flex;align-items:center;gap:10px;flex-shrink:0">'
+     +'<i class="ti ti-ship" style="font-size:18px;color:#CCFBF1"></i>'
+     +'<div style="font-size:14px;font-weight:700;color:#fff;flex:1">Đối chiếu eport — Đăng ký xuất tàu'+(bkNo?' · '+_ecEsc(bkNo):'')+'</div>'
+     +'<button onclick="closeOv(\'eportOv\')" style="color:#CCFBF1;font-size:18px;background:rgba(255,255,255,.15);border:none;border-radius:8px;width:32px;height:32px;cursor:pointer;display:flex;align-items:center;justify-content:center"><i class="ti ti-x"></i></button>'
+   +'</div>'
+   +'<div style="padding:14px 18px;background:var(--bg-secondary);overflow:auto;flex:1">';
+
+  // Bước 1
+  const mstTxt=app.mst?_ecEsc(app.mst):'<span style="color:#B91C1C">CRM chưa có MST</span>';
+  const maccTxt=_ecUniq(app.tk.map(function(t){return t.macc;})).join(', ');
+  h+='<div style="font-size:12px;font-weight:700;color:#0F766E;margin-bottom:6px">Thông tin xác nhận lô hàng (người dùng cung cấp)</div>'
+   +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px">'
+     +'<div><label class="lbl">Số container đại diện</label><input type="text" id="ecRep" value="'+_ecEsc(inp.rep)+'" oninput="_ecSetInp()" placeholder="VD: FFAU3087183" style="width:100%;box-sizing:border-box;font-size:12.5px;text-transform:uppercase"/></div>'
+     +'<div><div style="margin-bottom:3px;font-size:11px"><label style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;font-weight:600;cursor:pointer"><input type="radio" name="ecMode" value="eir" '+(inp.mode==='eir'?'checked':'')+' onchange="_ecSetInp()" style="width:auto;display:inline-block;margin:0;padding:0"/> Số phiếu XNB/EIR</label>'
+       +'<label style="display:inline-flex;gap:4px;align-items:center;font-weight:600;cursor:pointer"><input type="radio" name="ecMode" value="order" '+(inp.mode==='order'?'checked':'')+' onchange="_ecSetInp()" style="width:auto;display:inline-block;margin:0;padding:0"/> Số đăng ký dịch vụ</label></div>'
+       +'<input type="text" id="ecNo" value="'+_ecEsc(inp.no)+'" oninput="_ecSetInp()" placeholder="VD: S1906484" style="width:100%;box-sizing:border-box;font-size:12.5px;text-transform:uppercase"/></div>'
+   +'</div>'
+   +'<div style="font-size:11.5px;color:var(--text-secondary);background:var(--bg-primary);border:1px solid var(--border-light);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.7">'
+     +'Booking: <b>'+_ecEsc(app.booking)+'</b> · MST shipper (CRM): <b>'+mstTxt+'</b> · Mã chi cục: <b>'+_ecEsc(maccTxt||'—')+'</b> · Số tờ khai: <b>'+_ecEsc(_ecUniq(app.tk.map(function(t){return t.sotk;})).join(', ')||'—')+'</b><br/>'
+     +'Tàu/chuyến: <b>'+_ecEsc(app.vessel||'—')+' '+_ecEsc(app.voy||'')+'</b> · POD: <b>'+_ecEsc(app.pod||'—')+'</b> · Chuyển tải: <b>'+_ecEsc(app.ts.join(', ')||'direct')+'</b> · Số cont đang nhập: <b>'+app.conts.length+'</b>'
+   +'</div>';
+
+  // Bước 2 — 1 nút
+  h+='<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px">'
+     +'<button class="btn pri" id="ecRunBtn" onclick="_ecRun()" '+(st.running?'disabled ':'')+'style="background:#0F766E;border-color:#0F766E;padding:8px 16px;font-size:13px"><i class="ti ti-'+(st.snap?'refresh':'search')+'"></i> '+(st.running?'Đang đọc eport…':(st.snap?'Đọc lại từ eport':'Đối chiếu ngay với eport'))+'</button>'
+     +'<span style="font-size:11px;color:var(--text-tertiary);line-height:1.5">Máy chủ tự đăng nhập eport, điền booking · cont đại diện · số phiếu · MST · mã chi cục rồi đọc danh sách cont (khoảng 30–90 giây). Bước đọc này <b>chưa</b> đăng ký gì — đăng ký chỉ chạy khi bạn xác nhận ở bước cuối.</span>'
+   +'</div>'
+   +(st.running?'<div style="font-size:12px;color:#0F766E;margin:8px 0"><i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i> Đang đăng nhập eport và đọc dữ liệu — vui lòng chờ, đừng đóng popup…</div>':'')
+   +(st.rawErr?'<div style="font-size:12px;color:#991B1B;background:#FEE2E2;border:1px solid #FCA5A5;border-radius:8px;padding:8px 10px;margin:8px 0;line-height:1.55"><b><i class="ti ti-alert-triangle"></i> Không đọc được eport.</b> '+_ecEsc(st.rawErr)+'</div>':'')
+   +'<div id="ecReport" style="margin-top:8px">'+_ecReportHtml(app)+'</div>'
+   +(st.log&&st.log.length?'<details style="margin-top:10px;font-size:11px;color:var(--text-secondary)"><summary style="cursor:pointer">Nhật ký đọc eport ('+st.log.length+' dòng)</summary><div style="margin-top:4px;line-height:1.6;font-family:monospace">'+st.log.map(function(l){return _ecEsc(l);}).join('<br/>')+'</div></details>':'');
+
+  h+='</div>'
+   +'<div style="background:#F0FDFA;border-top:1px solid #99F6E4;padding:10px 18px;display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-shrink:0;flex-wrap:wrap">'
+     +'<span style="font-size:11px;color:var(--text-tertiary);margin-right:auto">Sửa tab Cont/Seal (kể cả chưa Lưu) rồi mở lại popup → “Kiểm tra lại” (không cần đọc lại eport).</span>'
+     +(st.snap?'<button class="btn" onclick="_ecRecheck()" style="color:#0F766E;border-color:#0F766E"><i class="ti ti-refresh"></i> Kiểm tra lại</button>':'')
+     +(st.snap&&!st.accepted?'<button class="btn" onclick="_ecAccept()" style="color:#B45309;border-color:#B45309"><i class="ti ti-player-skip-forward"></i> Bỏ qua &amp; tiếp tục</button>':'')
+     +(st.snap&&st.last&&(st.accepted||!(st.last.bad+st.last.warn))?'<button class="btn pri" onclick="_ecRegOpen()" style="background:#15803D;border-color:#15803D"><i class="ti ti-ship"></i> Đăng ký xuất tàu…</button>':'')
+     +'<button class="btn" onclick="closeOv(\'eportOv\')"><i class="ti ti-x"></i> Đóng</button>'
+   +'</div></div>';
+  g('eportOv').innerHTML=h;
+}
+window._ecRender=_ecRender;
+
+function _ecSetInp(){
+  const st=window._ecState;
+  const rep=g('ecRep'),no=g('ecNo');
+  if(rep)st.inp.rep=rep.value.trim().toUpperCase();
+  if(no)st.inp.no=no.value.trim().toUpperCase();
+  const m=document.querySelector('input[name="ecMode"]:checked');
+  if(m)st.inp.mode=m.value;
+}
+window._ecSetInp=_ecSetInp;
+
+function _ecReportHtml(app){
+  const st=window._ecState;
+  if(!st.snap)return '<div style="font-size:12px;color:var(--text-tertiary);padding:10px;border:1px dashed var(--border-light);border-radius:8px;text-align:center">Chưa có dữ liệu eport. Nhập cont đại diện + số phiếu rồi bấm “Đối chiếu ngay với eport”.</div>';
+  const res=_eportCompare(app,st.snap);
+  st.last=res;
+  const n=res.bad+res.warn;
+  let banner;
+  if(st.accepted){
+    banner='<div style="background:#FEF3C7;border:1px solid #FCD34D;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;color:#92400E"><b><i class="ti ti-player-skip-forward"></i> Đã bỏ qua '+n+' mục chưa khớp.</b> Bấm <b>“Đăng ký xuất tàu…”</b> ở dưới để xem lại thông tin và xác nhận (hoặc <a href="'+EPORT_URL_REG+'" target="_blank" rel="noopener" style="color:#92400E;text-decoration:underline">tự đăng ký trên eport</a>).</div>';
+  }else if(!n){
+    banner='<div style="background:#DCFCE7;border:1px solid #86EFAC;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;color:#166534"><b><i class="ti ti-circle-check"></i> Khớp hoàn toàn ('+res.ok+' mục).</b> Bấm <b>“Đăng ký xuất tàu…”</b> ở dưới để xem lại thông tin và xác nhận (hoặc <a href="'+EPORT_URL_REG+'" target="_blank" rel="noopener" style="color:#166534;text-decoration:underline">tự đăng ký trên eport</a>).</div>';
+  }else{
+    banner='<div style="background:#FEE2E2;border:1px solid #FCA5A5;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;color:#991B1B"><b><i class="ti ti-alert-triangle"></i> Có '+res.bad+' mục lệch'+(res.warn?', '+res.warn+' mục cần kiểm tra':'')+'.</b> Sửa ở tab Cont/Seal rồi bấm <b>Kiểm tra lại</b>, hoặc bấm <b>Bỏ qua &amp; tiếp tục</b> nếu bạn chấp nhận các chỗ này.</div>';
+  }
+  const rowsHtml=res.rows.map(function(x){
+    return '<tr>'
+      +'<td style="padding:6px 8px;border-bottom:1px solid var(--border-light);font-weight:600;white-space:nowrap">'+_ecEsc(x.label)+'</td>'
+      +'<td style="padding:6px 8px;border-bottom:1px solid var(--border-light);word-break:break-word">'+_ecEsc(x.app)+'</td>'
+      +'<td style="padding:6px 8px;border-bottom:1px solid var(--border-light);word-break:break-word">'+_ecEsc(x.eport)+'</td>'
+      +'<td style="padding:6px 8px;border-bottom:1px solid var(--border-light);text-align:center">'+_ecStBadge(x.st)+'</td>'
+      +'<td style="padding:6px 8px;border-bottom:1px solid var(--border-light);font-size:11px;color:var(--text-secondary)">'+_ecEsc(x.note)+'</td></tr>';
+  }).join('');
+  const contHtml=res.conts.map(function(c,i){
+    return '<tr>'
+      +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);text-align:center">'+(i+1)+'</td>'
+      +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-family:monospace">'+_ecEsc(c.no)+'</td>'
+      +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-family:monospace">'+_ecEsc(c.appSeal||'—')+'</td>'
+      +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-family:monospace">'+_ecEsc(c.eSeal||'—')+'</td>'
+      +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);text-align:center">'+_ecStBadge(c.st)+'</td>'
+      +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-size:11px;color:var(--text-secondary)">'+_ecEsc(c.note)+'</td></tr>';
+  }).join('');
+  const th='padding:6px 8px;background:#E6F4F1;font-size:10.5px;text-transform:uppercase;letter-spacing:.3px;color:#0F766E;text-align:left';
+  return banner
+    +'<div style="font-size:10.5px;color:var(--text-tertiary);margin-bottom:6px">Dữ liệu eport đọc lúc '+_ecEsc(new Date(st.snap.at||Date.now()).toLocaleString('vi-VN'))+' · CocoFlow lấy trực tiếp từ tab Cont/Seal (kể cả chưa Lưu)</div>'
+    +'<div style="overflow:auto;margin-bottom:12px"><table style="width:100%;border-collapse:collapse;font-size:12px;background:var(--bg-primary);border:1px solid var(--border-light)"><thead><tr><th style="'+th+'">Mục</th><th style="'+th+'">CocoFlow (tab Cont/Seal)</th><th style="'+th+'">Eport</th><th style="'+th+';text-align:center">KQ</th><th style="'+th+'">Ghi chú</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>'
+    +'<div style="font-size:12px;font-weight:700;color:#0F766E;margin-bottom:6px">Danh sách Cont / Seal</div>'
+    +'<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;background:var(--bg-primary);border:1px solid var(--border-light)"><thead><tr><th style="'+th+';text-align:center">#</th><th style="'+th+'">Cont</th><th style="'+th+'">Seal CocoFlow</th><th style="'+th+'">Seal eport</th><th style="'+th+';text-align:center">KQ</th><th style="'+th+'">Ghi chú</th></tr></thead><tbody>'+(contHtml||'<tr><td colspan="6" style="padding:10px;text-align:center;color:var(--text-tertiary)">Không có cont nào</td></tr>')+'</tbody></table></div>';
+}
+
+function _ecRenderIfOpen(){ if(g('ecRunBtn')||g('ecRegBox'))_ecRender(); }
+function _ecIngest(snap){
+  const st=window._ecState;
+  st.rawErr='';st.snap=snap;st.accepted=false;
+  if(detailId!==st.lotId){return;}   // đã chuyển sang lô khác trong lúc chờ — chỉ lưu kết quả, mở lại popup của lô này sẽ đối chiếu
+  const app=_eportAppData(st.bk);
+  const res=_eportCompare(app,snap);
+  try{logLotEvent(st.lotId,st.tt,'cont','Đối chiếu eport',(res.bad||res.warn)?('Lệch '+res.bad+', cần kiểm tra '+res.warn+' — '+res.rows.concat(res.conts).filter(function(x){return x.st!=='ok';}).map(function(x){return (x.label||x.no)+(x.note?' ('+x.note+')':'');}).join('; ').slice(0,300)):('Khớp hoàn toàn ('+res.ok+' mục, '+res.conts.length+' cont) — booking '+st.bk));}catch(e){}
+  _ecRenderIfOpen();
+}
+window._ecIngest=_ecIngest;
+
+function _ecErrMsg(e){
+  const code=String((e&&e.code)||'').replace('functions/','');
+  const m=(e&&e.message)||'';
+  if(code==='not-found')return 'Chưa deploy hàm eportCheck trên Firebase — làm theo HUONG_DAN.md (cài thư viện, đặt secret EPORT_USER/EPORT_PASS, firebase deploy --only functions).';
+  if(code==='permission-denied')return m||'Tài khoản của bạn không có quyền đối chiếu eport.';
+  if(code==='unauthenticated')return 'Phiên đăng nhập CocoFlow đã hết — hãy đăng nhập lại.';
+  if(code==='deadline-exceeded'||code==='unavailable')return 'Máy chủ không phản hồi kịp (eport chậm hoặc máy chủ đang khởi động). Thử lại sau ít phút.';
+  if(code==='internal'&&!m)return 'Lỗi máy chủ khi chạy trình duyệt.';
+  return m||('Lỗi '+code);
+}
+async function _ecRun(){
+  const st=window._ecState;
+  if(st.running)return;
+  _ecSetInp();
+  const app=_eportAppData(st.bk);
+  const inp=st.inp;
+  const miss=[];
+  if(!app.booking)miss.push('số booking');
+  if(!inp.rep)miss.push('số container đại diện');
+  if(!inp.no)miss.push(inp.mode==='order'?'số đăng ký dịch vụ':'số phiếu XNB/EIR');
+  if(miss.length){toast('Còn thiếu: '+miss.join(', '),'error');return;}
+  const macc=(app.tk.find(function(t){return t.macc;})||{}).macc||'';
+  st.running=true;st.rawErr='';st.log=[];
+  _ecRender();
+  try{
+    const fn=firebase.app().functions(AI_OCR_REGION).httpsCallable(EC_FN,{timeout:300000});
+    const r=(await fn({booking:app.booking,repCont:inp.rep,mode:inp.mode,no:inp.no,mst:app.mst||'',macc:macc})).data||{};
+    st.running=false;st.log=r.log||[];
+    if(!r.snap||!Array.isArray(r.snap.rows)){st.rawErr='Máy chủ không trả về dữ liệu eport.';_ecRenderIfOpen();return;}
+    _ecIngest(r.snap);
+  }catch(e){
+    st.running=false;
+    st.rawErr=_ecErrMsg(e);
+    _ecRenderIfOpen();
+  }
+}
+window._ecRun=_ecRun;
+
+function _ecRecheck(){
+  const st=window._ecState;
+  if(!st.snap){toast('Chưa có dữ liệu eport','error');return;}
+  st.accepted=false;st.rawErr='';
+  _ecRender();
+  const r=st.last||{bad:0,warn:0};
+  toast((r.bad||r.warn)?('Đã đọc lại tab Cont/Seal — còn '+r.bad+' lệch, '+r.warn+' cần kiểm tra'):'Đã đọc lại tab Cont/Seal — khớp hoàn toàn');
+}
+function _ecAccept(){
+  const st=window._ecState;
+  if(!st.snap||!st.last){return;}
+  const n=st.last.bad+st.last.warn;
+  st.accepted=true;
+  try{logLotEvent(st.lotId||detailId,st.tt||detailTt,'cont','Đối chiếu eport — bỏ qua sai lệch',n+' mục chưa khớp được chấp nhận: '+st.last.rows.concat(st.last.conts).filter(function(x){return x.st!=='ok';}).map(function(x){return (x.label||x.no)+(x.eport!=null&&x.label?' [CocoFlow: '+x.app+' | eport: '+x.eport+']':'');}).join('; ').slice(0,400));}catch(e){}
+  _ecRender();
+  toast('Đã bỏ qua '+n+' mục — tự bấm “Đăng ký xuất tàu” trên eport');
+}
+window._ecRecheck=_ecRecheck;window._ecAccept=_ecAccept;
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   A 3.10 — ĐĂNG KÝ XUẤT TÀU ngay trong app (bước cuối, sau khi đối chiếu)
+   1) "Đăng ký xuất tàu…" → popup xác nhận: tóm tắt booking/tàu/cảng/MST/chi cục/tờ khai + danh sách cont (tích chọn) + ô "Tôi đã kiểm tra".
+   2) Bấm Đăng ký → Cloud Function eportRegister đăng nhập eport, ĐỌC LẠI & kiểm tra khớp với bản bạn vừa xác nhận (lệch = dừng),
+      chọn đúng cont rồi gửi đăng ký như nút trên eport.
+   3) Nếu eport hỏi thêm (tiếp tục dù thiếu cont / thông quan / điều khoản + số Zalo) → app hiện lại cho BẠN đồng ý, rồi gửi tiếp.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const EC_FN_REG='eportRegister';
+const _EC_TERM_TXT='Căn cứ điều 52a (Thông tư số 39/2018/TT-BTC ngày 20 tháng 4 năm 2018) trách nhiệm của người khai hải quan: cung cấp đầy đủ chính xác thông tin lô hàng đủ điều kiện qua khu vực giám sát hải quan (số tờ khai) cho doanh nghiệp kinh doanh kho bãi. Trường hợp phát sinh nhiều tờ khai chung container đủ điều kiện qua khu vực giám sát Hải Quan nhưng người khai Hải Quan không cung cấp đầy đủ số lượng tờ khai, cơ quan Hải Quan / chi cục Hải Quan nơi lưu giữ hàng hóa không xác nhận qua KVGS và xử lý theo quy định.';
+const _EC_TERM_CHK='Tôi đã đọc và tôi xin hoàn toàn chịu trách nhiệm mọi thông tin khai báo từ tài khoản này';
+
+function _ecRegOpen(){
+  const st=window._ecState;
+  if(!st.snap||!st.last){toast('Chưa có dữ liệu eport — bấm “Đối chiếu ngay” trước','error');return;}
+  if((st.last.bad+st.last.warn)&&!st.accepted){toast('Còn mục chưa khớp — sửa rồi “Kiểm tra lại”, hoặc bấm “Bỏ qua & tiếp tục”','error');return;}
+  if(st.running||(st.reg&&st.reg.sending))return;
+  const app=_eportAppData(st.bk);
+  const macc=(app.tk.find(function(t){return t.macc;})||{}).macc||'';
+  const miss=[];
+  if(!app.mst)miss.push('MST shipper (CRM)');
+  if(!macc)miss.push('mã chi cục (tab Cont/Seal)');
+  if(miss.length){toast('Eport bắt buộc phải có '+miss.join(' và ')+' mới đăng ký được','error');return;}
+  const picked={};let n=0;
+  st.snap.rows.forEach(function(r,i){if(r.reg!=='Y'){picked[i]=true;n++;}});
+  if(!n){toast('Tất cả cont này đã đăng ký xuất tàu trên eport','error');return;}
+  st.reg={stage:'confirm',picked:picked,agree:{cont:false,customs:false,term:false},phone:'',ok1:false,termOk:false,resp:null,err:'',sending:false,mst:app.mst,macc:macc};
+  _ecRender();
+}
+function _ecRegBack(){const st=window._ecState;if(st.reg&&st.reg.sending)return;st.reg=null;_ecRender();}
+function _ecRegPick(i,on){const R=window._ecState.reg;if(!R||R.sending)return;R.picked[i]=!!on;R.ok1=false;_ecRender();}
+function _ecRegOk1(on){const R=window._ecState.reg;if(R)R.ok1=!!on;const b=g('ecRegGo');if(b)b.disabled=!R.ok1||R.sending||!_ecRegCount();}
+function _ecRegCount(){const st=window._ecState;let n=0;st.snap.rows.forEach(function(r,i){if(st.reg.picked[i]&&r.reg!=='Y')n++;});return n;}
+function _ecRegPhone(){const R=window._ecState.reg;const e=g('ecRegPhone');if(R&&e)R.phone=e.value.trim();_ecRegTermBtn();}
+function _ecRegTermOk(on){const R=window._ecState.reg;if(R)R.termOk=!!on;_ecRegTermBtn();}
+function _ecRegPhoneOk(R){return /^(0\d{9}|\+84\d{9})$/.test(String(R.phone||'').replace(/\s+/g,''));}
+function _ecRegTermBtn(){const R=window._ecState.reg;const b=g('ecRegTermGo');if(b&&R)b.disabled=!R.termOk||(R.resp&&R.resp.needPhone&&!_ecRegPhoneOk(R));}
+
+function _ecRegSummary(st,R){
+  const rows=st.snap.rows,f=st.snap.form||{};
+  const r0=rows[0]||{};
+  const port=function(n,c){return _ecEsc(n||c||'—');};
+  const tk=_ecUniq(rows.filter(function(r,i){return R.picked[i];}).map(function(r){return r.tk;})).join(', ')||'—';
+  const accepted=st.accepted&&st.last?st.last.rows.concat(st.last.conts).filter(function(x){return x.st!=='ok';}):[];
+  return '<div style="font-size:12px;line-height:1.85;background:var(--bg-primary);border:1px solid var(--border-light);border-radius:10px;padding:10px 12px;margin-bottom:10px">'
+    +'<div>Booking: <b>'+_ecEsc(st.bk)+'</b> · Tàu/chuyến: <b>'+_ecEsc(r0.ves||'—')+' '+_ecEsc(r0.voy||'')+'</b></div>'
+    +'<div>Cảng chuyển tải: <b>'+port(r0.pod&&r0.pod,r0.podCode)+'</b> · Cảng đích (POD): <b>'+port(r0.fpod,r0.fpodCode)+'</b></div>'
+    +'<div>MST shipper: <b>'+_ecEsc(R.mst)+'</b> · Doanh nghiệp (eport): <b>'+_ecEsc(f.custName||'—')+'</b></div>'
+    +'<div>Chi cục hải quan: <b>'+_ecEsc(f.maccText||R.macc)+'</b> · Số tờ khai: <b>'+_ecEsc(tk)+'</b></div>'
+    +(accepted.length?'<div style="margin-top:4px;color:#B45309;font-size:11.5px"><i class="ti ti-alert-triangle"></i> Bạn đã chọn bỏ qua '+accepted.length+' mục chưa khớp: '+_ecEsc(accepted.map(function(x){return x.label||x.no;}).join(', '))+'</div>':'')
+  +'</div>';
+}
+
+function _ecRenderReg(){
+  const st=window._ecState,R=st.reg;
+  const head=function(t,color){return '<div style="background:'+color+';padding:12px 18px;display:flex;align-items:center;gap:10px;flex-shrink:0"><i class="ti ti-ship" style="font-size:18px;color:#fff"></i><div style="font-size:14px;font-weight:700;color:#fff;flex:1">'+t+' · '+_ecEsc(st.bk)+'</div>'+(R.sending?'':'<button onclick="closeOv(\'eportOv\')" style="color:#fff;font-size:18px;background:rgba(255,255,255,.18);border:none;border-radius:8px;width:32px;height:32px;cursor:pointer;display:flex;align-items:center;justify-content:center"><i class="ti ti-x"></i></button>')+'</div>';};
+  const wrap=function(hd,body,foot){return '<div class="modal" id="ecRegBox" style="max-width:820px;width:96vw;border-radius:14px;overflow:hidden;box-shadow:0 8px 32px rgba(0,0,0,.18);max-height:92vh;display:flex;flex-direction:column">'+hd+'<div style="padding:14px 18px;background:var(--bg-secondary);overflow:auto;flex:1">'+body+'</div><div style="background:#F0FDF4;border-top:1px solid #BBF7D0;padding:10px 18px;display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-shrink:0;flex-wrap:wrap">'+foot+'</div></div>';};
+  const box=function(bg,bd,fg,html){return '<div style="background:'+bg+';border:1px solid '+bd+';border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;color:'+fg+';line-height:1.6">'+html+'</div>';};
+  const btnClose='<button class="btn" onclick="closeOv(\'eportOv\')"><i class="ti ti-x"></i> Đóng</button>';
+  const btnBack='<button class="btn" onclick="_ecRegBack()"><i class="ti ti-arrow-left"></i> Quay lại</button>';
+  const spin='<i class="ti ti-loader-2" style="animation:spin 1s linear infinite"></i>';
+  let body='',foot='',color='#15803D',title='Xác nhận đăng ký xuất tàu';
+
+  if(R.stage==='confirm'){
+    const th='padding:6px 8px;background:#E6F4F1;font-size:10.5px;text-transform:uppercase;letter-spacing:.3px;color:#0F766E;text-align:left';
+    const tr=st.snap.rows.map(function(r,i){
+      const done=r.reg==='Y';
+      return '<tr style="'+(done?'opacity:.55':'')+'"><td style="padding:5px 8px;border-bottom:1px solid var(--border-light);text-align:center"><input type="checkbox" '+(R.picked[i]&&!done?'checked ':'')+(done||R.sending?'disabled ':'')+'onchange="_ecRegPick('+i+',this.checked)" style="width:auto;margin:0"/></td>'
+        +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-family:monospace">'+_ecEsc(r.cont)+'</td>'
+        +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-family:monospace">'+_ecEsc(r.seal||'—')+'</td>'
+        +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light)">'+_ecEsc(r.iso||'')+'</td>'
+        +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-family:monospace">'+_ecEsc(r.tk||'—')+'</td>'
+        +'<td style="padding:5px 8px;border-bottom:1px solid var(--border-light);font-size:11px;color:'+(done?'#B45309':'var(--text-secondary)')+'">'+(done?'Đã đăng ký xuất tàu':'Chưa đăng ký')+'</td></tr>';
+    }).join('');
+    const n=_ecRegCount();
+    body=box('#FFFBEB','#FCD34D','#92400E','<b><i class="ti ti-alert-triangle"></i> Đây là đăng ký thật trên eport.</b> Sau khi gửi, CocoFlow không hoàn tác được — xem lại kỹ thông tin dưới đây.')
+      +_ecRegSummary(st,R)
+      +'<div style="font-size:12px;font-weight:700;color:#0F766E;margin-bottom:6px">Chọn cont cần đăng ký ('+n+'/'+st.snap.rows.length+')</div>'
+      +'<div style="overflow:auto;margin-bottom:10px"><table style="width:100%;border-collapse:collapse;font-size:12px;background:var(--bg-primary);border:1px solid var(--border-light)"><thead><tr><th style="'+th+';text-align:center">Đăng ký</th><th style="'+th+'">Cont</th><th style="'+th+'">Seal (eport)</th><th style="'+th+'">ISO</th><th style="'+th+'">Số tờ khai</th><th style="'+th+'">Trạng thái eport</th></tr></thead><tbody>'+tr+'</tbody></table></div>'
+      +'<label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;font-weight:600;cursor:pointer;line-height:1.5"><input type="checkbox" id="ecRegOk1" '+(R.ok1?'checked ':'')+'onchange="_ecRegOk1(this.checked)" style="width:auto;margin:3px 0 0"/> <span>Tôi đã kiểm tra thông tin trên và đồng ý đăng ký xuất tàu cho '+n+' container này trên eport.</span></label>'
+      +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px;line-height:1.55">Máy chủ sẽ đăng nhập eport, đọc lại dữ liệu và <b>chỉ đăng ký nếu cont/seal/tờ khai vẫn đúng như bạn thấy ở đây</b> (khoảng 30–90 giây). Nếu eport hỏi thêm xác nhận/điều khoản, app sẽ hiện lại cho bạn quyết định.</div>';
+    foot=btnBack+'<button class="btn pri" id="ecRegGo" onclick="_ecRegSend()" '+((R.ok1&&n)?'':'disabled ')+'style="background:#15803D;border-color:#15803D"><i class="ti ti-ship"></i> Đăng ký xuất tàu trên eport</button>';
+  }else if(R.stage==='sending'){
+    color='#0F766E';title='Đang đăng ký xuất tàu';
+    body='<div style="font-size:13px;color:#0F766E;margin:14px 0;line-height:1.7">'+spin+' Đang đăng nhập eport, kiểm tra lại dữ liệu và gửi đăng ký — <b>vui lòng chờ, đừng đóng popup / tải lại trang</b>…</div>'
+      +(R.err?'':'<div style="font-size:11.5px;color:var(--text-tertiary)">Có thể mất 30–90 giây.</div>');
+    foot='<span style="font-size:11px;color:var(--text-tertiary)">'+spin+' Đang chạy…</span>';
+  }else if(R.stage==='done'){
+    const rs=R.resp||{};
+    body=box('#DCFCE7','#86EFAC','#166534','<b><i class="ti ti-circle-check"></i> Eport báo đăng ký xuất tàu thành công.</b><br/>'+_ecEsc(rs.message||'')+'')
+      +_ecRegSummary(st,R)
+      +'<div style="font-size:11.5px;color:var(--text-secondary)">Đã đăng ký '+(R.sentConts||[]).length+' cont: <span style="font-family:monospace">'+_ecEsc((R.sentConts||[]).join(', '))+'</span>. Sự kiện đã ghi vào lịch sử lô.'+(rs.after?' Eport sau khi tải lại: '+rs.after.filter(function(x){return x.reg==='Y';}).length+'/'+rs.after.length+' cont ở trạng thái đã đăng ký.':'')+'</div>';
+    foot=btnClose;
+  }else if(R.stage==='needCont'||R.stage==='needCustoms'){
+    color='#B45309';title='Eport hỏi xác nhận';
+    const rs=R.resp||{},t=rs.totals;
+    body=box('#FEF3C7','#FCD34D','#92400E','<b><i class="ti ti-help-circle"></i> Eport yêu cầu bạn xác nhận trước khi tiếp tục.</b>')
+      +'<div style="white-space:pre-wrap;font-size:12.5px;line-height:1.7;background:var(--bg-primary);border:1px solid var(--border-light);border-radius:10px;padding:10px 12px;margin-bottom:10px">'+_ecEsc(rs.message||'')+'</div>'
+      +(R.stage==='needCont'&&t?'<div style="font-size:12.5px;line-height:1.8;margin-bottom:10px">Tổng số container tồn bãi: <b>'+_ecEsc(t.total)+'</b><br/>Tổng số container chưa đăng ký: <b>'+_ecEsc(t.notYet)+'</b><br/>Tổng số container được chọn đăng ký: <b>'+_ecEsc(t.selected)+'</b></div>':'')
+      +'<div style="font-size:12.5px;color:#1D4ED8;font-weight:600">'+(R.stage==='needCont'?'Bạn có tiếp tục đăng ký không?':'Bạn có muốn tiếp tục đăng ký xuất tàu cho các container đủ điều kiện qua khu vực giám sát Hải Quan không?')+'</div>'
+      +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:6px">Bấm “Đồng ý tiếp tục” sẽ chạy lại eport (30–90 giây) với xác nhận của bạn.</div>';
+    foot='<button class="btn" onclick="_ecRegBack()"><i class="ti ti-x"></i> Không, quay lại</button><button class="btn pri" onclick="_ecRegAgree(\''+(R.stage==='needCont'?'cont':'customs')+'\')" style="background:#15803D;border-color:#15803D"><i class="ti ti-check"></i> Đồng ý tiếp tục</button>';
+  }else if(R.stage==='needTerm'){
+    color='#B45309';title='Điều khoản đăng ký của eport';
+    const rs=R.resp||{};
+    body=box('#FEF3C7','#FCD34D','#92400E','<b><i class="ti ti-file-text"></i> Eport yêu cầu bạn đọc và đồng ý điều khoản trước khi đăng ký.</b>'+(rs.message?'<br/>'+_ecEsc(rs.message):''))
+      +'<div style="font-size:12px;line-height:1.7;background:var(--bg-primary);border:1px solid var(--border-light);border-radius:10px;padding:10px 12px;margin-bottom:10px"><div style="font-size:10.5px;color:var(--text-tertiary);margin-bottom:4px">Nội dung điều khoản hiển thị trên eport:</div>'+_ecEsc(_EC_TERM_TXT)+'</div>'
+      +(rs.needPhone?'<div style="margin-bottom:10px"><label class="lbl">Số điện thoại Zalo nhận thông báo cont không đủ điều kiện xuất tàu <span style="color:#B91C1C">(*)</span></label><input type="text" id="ecRegPhone" value="'+_ecEsc(R.phone)+'" oninput="_ecRegPhone()" maxlength="15" placeholder="0xxxxxxxxx hoặc +84xxxxxxxxx" style="width:100%;max-width:320px;box-sizing:border-box;font-size:12.5px"/>'+(rs.phoneZalo?'<div style="font-size:10.5px;color:var(--text-tertiary);margin-top:3px">Eport đã lưu số này cho doanh nghiệp — kiểm tra lại cho đúng.</div>':'')+'</div>':'')
+      +'<label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;font-weight:600;cursor:pointer;line-height:1.5"><input type="checkbox" '+(R.termOk?'checked ':'')+'onchange="_ecRegTermOk(this.checked)" style="width:auto;margin:3px 0 0"/> <span><span style="color:#B91C1C">(*)</span> '+_ecEsc(_EC_TERM_CHK)+'</span></label>'
+      +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">Chỉ tích khi bạn đã đọc và chịu trách nhiệm. App không tự tích thay bạn.</div>';
+    foot='<button class="btn" onclick="_ecRegBack()"><i class="ti ti-x"></i> Không, quay lại</button><button class="btn pri" id="ecRegTermGo" onclick="_ecRegAgree(\'term\')" disabled style="background:#15803D;border-color:#15803D"><i class="ti ti-device-floppy"></i> Lưu &amp; đăng ký</button>';
+  }else{ // error / rejected
+    color='#B91C1C';title='Chưa đăng ký được';
+    const rs=R.resp||{};
+    const errs=(rs.errors||[]).map(function(x){return '<tr><td style="padding:4px 8px;border-bottom:1px solid var(--border-light);font-family:monospace">'+_ecEsc(x.cont)+'</td><td style="padding:4px 8px;border-bottom:1px solid var(--border-light)">'+_ecEsc(x.closing||'—')+'</td><td style="padding:4px 8px;border-bottom:1px solid var(--border-light)">'+_ecEsc(x.extend||'—')+'</td></tr>';}).join('');
+    body=box('#FEE2E2','#FCA5A5','#991B1B','<b><i class="ti ti-alert-triangle"></i> Chưa đăng ký.</b><div style="white-space:pre-wrap;margin-top:4px">'+_ecEsc(R.err||rs.message||'Eport từ chối đăng ký.')+'</div>')
+      +(errs?'<div style="font-size:12px;font-weight:700;margin-bottom:4px">Cont bị eport từ chối</div><div style="overflow:auto;margin-bottom:10px"><table style="width:100%;border-collapse:collapse;font-size:12px;background:var(--bg-primary);border:1px solid var(--border-light)"><thead><tr><th style="padding:5px 8px;text-align:left;background:#FEE2E2;font-size:10.5px">Cont</th><th style="padding:5px 8px;text-align:left;background:#FEE2E2;font-size:10.5px">Closing time</th><th style="padding:5px 8px;text-align:left;background:#FEE2E2;font-size:10.5px">Extend closing</th></tr></thead><tbody>'+errs+'</tbody></table></div>':'')
+      +(R.unsure?'<div style="font-size:11.5px;color:#92400E;background:#FEF3C7;border-radius:8px;padding:8px 10px;line-height:1.55"><b>Lưu ý:</b> lỗi xảy ra khi đang gửi nên chưa chắc eport đã nhận hay chưa. Bấm “Đọc lại từ eport” để xem cont đã ở trạng thái đăng ký chưa <b>trước khi</b> thử lại.</div>':'');
+    foot=btnClose+'<button class="btn" onclick="_ecRegBack()"><i class="ti ti-arrow-left"></i> Quay lại</button>';
+  }
+  g('eportOv').innerHTML=wrap(head(title,color),body,foot);
+  if(R.stage==='needTerm')_ecRegTermBtn();
+}
+window._ecRenderReg=_ecRenderReg;
+
+function _ecRegAgree(kind){
+  const st=window._ecState,R=st.reg;
+  if(!R||R.sending)return;
+  if(kind==='term'){
+    if(!R.termOk){toast('Cần tích đồng ý điều khoản','error');return;}
+    if(R.resp&&R.resp.needPhone&&!_ecRegPhoneOk(R)){toast('Số điện thoại Zalo chưa đúng định dạng','error');return;}
+  }
+  R.agree[kind]=true;
+  _ecRegSend();
+}
+
+function _ecRegErrMsg(e){
+  const code=String((e&&e.code)||'').replace('functions/','');
+  if(code==='not-found')return 'Chưa deploy hàm eportRegister trên Firebase — làm theo HUONG_DAN.md (firebase deploy --only functions).';
+  return _ecErrMsg(e);
+}
+
+async function _ecRegSend(){
+  const st=window._ecState,R=st.reg;
+  if(!R||R.sending||!st.snap)return;
+  const app=_eportAppData(st.bk);
+  const sent=[];
+  const expect=[];
+  st.snap.rows.forEach(function(r,i){if(R.picked[i]&&r.reg!=='Y'){sent.push(r.cont);expect.push({cont:r.cont,seal:r.seal||'',tk:r.tk||''});}});
+  if(!expect.length){toast('Chưa chọn cont nào','error');return;}
+  if(R.stage==='confirm'&&!R.ok1){toast('Cần tích xác nhận trước khi đăng ký','error');return;}
+  R.sending=true;R.err='';R.unsure=false;R.sentConts=sent;
+  const lotId=st.lotId||detailId,tt=st.tt||detailTt;
+  const prevStage=R.stage;R.stage='sending';
+  _ecRender();
+  let rr=null,thrown=null;
+  try{
+    const fn=firebase.app().functions(AI_OCR_REGION).httpsCallable(EC_FN_REG,{timeout:300000});
+    rr=(await fn({confirm:true,lotId:lotId,booking:app.booking,repCont:st.inp.rep,mode:st.inp.mode,no:st.inp.no,mst:R.mst,macc:R.macc,expect:expect,agree:R.agree,phone:R.phone,cust:(st.snap.form&&st.snap.form.custName)||''})).data||{};
+  }catch(e){thrown=e;}
+  R.sending=false;
+  if(window._ecState.reg!==R)return;   // popup đã bị thay bằng phiên khác
+  const logIt=function(act,detail){try{logLotEvent(lotId,tt,'cont',act,detail);}catch(e){}};
+  const code=thrown?String((thrown&&thrown.code)||'').replace('functions/',''):'';
+  if(thrown){
+    R.stage='error';R.resp=null;R.err=_ecRegErrMsg(thrown);
+    R.unsure=(code==='deadline-exceeded'||code==='unavailable'||code==='internal'||code==='unknown'||code==='cancelled');
+    logIt('Đăng ký xuất tàu eport — chưa thành công','booking '+st.bk+' · '+sent.length+' cont · '+R.err.slice(0,200));
+    _ecRenderIfOpen();return;
+  }
+  const rs=rr.reg||{};
+  R.resp=rs;
+  if(rs.ok){
+    R.stage='done';
+    st.snap.rows.forEach(function(r,i){if(R.picked[i]&&sent.indexOf(r.cont)>=0)r.reg='Y';});
+    logIt('Đăng ký xuất tàu eport — thành công','booking '+st.bk+' · '+sent.length+' cont ('+sent.join(', ')+') · '+String(rs.message||'').slice(0,160));
+    try{toast('Đã đăng ký xuất tàu trên eport — '+sent.length+' cont');}catch(e){}
+  }else if(rs.need==='cont'){R.stage='needCont';}
+  else if(rs.need==='customs'){R.stage='needCustoms';}
+  else if(rs.need==='term'){
+    R.stage='needTerm';R.termOk=false;
+    if(!R.phone&&rs.phoneZalo)R.phone=rs.phoneZalo;
+  }else{
+    R.stage='error';R.err=rs.message||'Eport từ chối đăng ký.';
+    logIt('Đăng ký xuất tàu eport — eport từ chối','booking '+st.bk+' · '+String(rs.code||'')+' · '+String(rs.message||'').slice(0,200));
+  }
+  _ecRenderIfOpen();
+}
+window._ecRegOpen=_ecRegOpen;window._ecRegBack=_ecRegBack;window._ecRegPick=_ecRegPick;window._ecRegOk1=_ecRegOk1;window._ecRegPhone=_ecRegPhone;window._ecRegTermOk=_ecRegTermOk;window._ecRegAgree=_ecRegAgree;window._ecRegSend=_ecRegSend;
+
+window._eportCompare=_eportCompare;window._eportAppData=_eportAppData;
+/* ═══ END A 3.09 ĐỐI CHIẾU eport ═══ */
 
 function showFumiReport(bkNo){
   const r=cache[detailTt].find(x=>x._id===detailId)||{};
