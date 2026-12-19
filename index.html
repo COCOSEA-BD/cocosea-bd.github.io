@@ -1792,7 +1792,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.10';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.11';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -9667,6 +9667,7 @@ function _bulkReadRows(){
 //   • Lô đã có (khớp booking)   → so sánh Cnee / POD / Vol / Số INV, CẢNH BÁO nếu lệch; mặc định KHÔNG sửa gì
 //   • Ô không chắc chắn (Cnee/POD không khớp hoặc khớp nhiều, AI không chắc, booking lạ) → tô vàng + chọn tay
 // Số INV → Document Maker › Số chứng từ (docData.invoiceNo / pklNo). Đơn giá + 4 cột ghi chú + chú đỏ → Ghi chú (remark).
+// A 3.11: SCY Report › Packing List theo ngày — mỗi booking chỉ liệt kê cont/seal của CHÍNH booking đó (đọc bookingConts của từng booking) và đúng ngày đóng hàng đã chọn; trước đây lấy mảng cont gộp cả lô (không có số booking) nên lô nhiều booking booking nào cũng hiện đủ cont
 // A 3.10: Cont/Seal — bước cuối "Đăng ký xuất tàu…" ngay trong app: popup xác nhận (tóm tắt + tích chọn cont + ô đồng ý) → Cloud Function eportRegister đọc lại eport, kiểm khớp rồi gửi đăng ký; eport hỏi thêm (tiếp tục / thông quan / điều khoản + Zalo) thì hiện lại cho người dùng đồng ý; ghi lịch sử lô + eportRegisterLog
 // A 3.09: Cont/Seal — nút "Đối chiếu eport" (1 nút trong app): Cloud Function eportCheck tự đăng nhập eport (secret EPORT_USER/EPORT_PASS), điền booking + cont đại diện + số phiếu XNB/EIR + MST + mã chi cục, đọc lưới cont → so với tab Cont/Seal (cont/seal, tờ khai, chi cục, MST, tàu/chuyến, cảng chuyển tải, POD, booking), Kiểm tra lại, Bỏ qua & tiếp tục (ghi lịch sử lô); KHÔNG tự bấm Đăng ký xuất tàu
 // A 3.08: thông báo lỗi AI nêu ĐÚNG nguyên nhân (hết credit / sai khóa / sai model / quá tải...) khi function trả về chi tiết
@@ -45739,24 +45740,34 @@ function generatePackingList(dateStr){
     showEportModal('Packing List — '+fd(dateStr), '(Không có lô hàng nào đóng tại bãi ngày '+fd(dateStr)+')');
     return;
   }
+  const seenBk={};
   const blocks=scyRows.map(function(scy){
     const r=(cache[scy._tt]||[]).find(function(x){return x._id===scy._lotId;})||{};
     const vol=scy.vol||r.vol||'—';
     const typeCont=scy.typeCont||r.typeCont||'—';
-    // Cont/Seal lấy từ tab Cont/Seal của lô — ĐỐI CHIẾU ĐÚNG cột ngày đóng hàng (c.date) trên từng
-    // container với ngày packing list đang xem (dateStr). Một booking có thể đóng hàng nhiều ngày
-    // khác nhau (VD 10 cont chia làm 2 đợt: 4 cont ngày 2/8, 6 cont ngày 3/8) — chỉ lấy ĐÚNG số cont
-    // của ngày đang xem, không lấy gộp hết toàn bộ container của lô/booking.
-    const allConts=r.containers||[];
-    const multiBooking=(r.bookings&&r.bookings.length>1);
-    const conts=allConts.filter(function(c){
-      const matchDate=c.date===dateStr;
-      const matchBooking=!multiBooking||!c.bookingNo||c.bookingNo===scy.bookingNo;
-      return matchDate&&matchBooking;
-    });
+    // Cont/Seal lấy từ tab Cont/Seal CỦA ĐÚNG BOOKING này (r.bookingConts[booking].containers) rồi lọc theo
+    // cột ngày đóng hàng (c.date) = ngày packing list đang xem. Lô nhiều booking: mỗi booking có danh sách
+    // cont riêng; KHÔNG dùng r.containers (mảng gộp cả lô, không có số booking → booking nào cũng hiện đủ cont).
+    // Một booking có thể đóng nhiều ngày khác nhau (VD 4 cont ngày 2/8, 6 cont ngày 3/8) — chỉ lấy ĐÚNG cont của ngày đang xem.
+    const bkNoScy=scy.bookingNo||'';
+    const hasBkConts=!!(r.bookingConts&&Object.keys(r.bookingConts).length);
+    const multiBooking=!!(r.bookings&&r.bookings.length>1);
+    let pool;
+    if(bkNoScy&&hasBkConts) pool=getBookingContainers(r,bkNoScy);
+    else if(!multiBooking) pool=getAllLotContainers(r);          // lô 1 booking: toàn bộ cont của lô
+    else pool=[];                                                // lô nhiều booking nhưng dòng SCY chưa gắn số booking → không đoán
+    const unknownBk=multiBooking&&!bkNoScy;
+    let conts=pool.filter(function(c){return c&&c.no&&c.date===dateStr;});
+    // Cùng booking có >1 dòng SCY cùng ngày: chỉ liệt kê cont 1 lần (dòng sau ghi chú), tránh lặp
+    const _dk=(bkNoScy||scy._bookingNo||'')+'|'+scy._lotId;
+    seenBk[_dk]=(seenBk[_dk]||0)+1;
+    const dupBlock=seenBk[_dk]>1;
+    if(dupBlock)conts=[];
     const contLines=conts.length
       ? conts.map(function(c,i){return (i+1)+'. '+(c.no||'—')+' / '+(c.seal||'—');}).join('\n')
-      : '(Chưa có Cont/Seal nào ghi nhận đúng ngày '+fd(dateStr)+' cho booking này — kiểm tra lại cột "Ngày" ở tab Cont/Seal)';
+      : (dupBlock?'(Cont/Seal của booking này đã liệt kê ở mục phía trên — cùng booking, cùng ngày)'
+        :unknownBk?'(Dòng SCY này chưa gắn số booking — lô có nhiều booking, hãy chọn booking cho dòng SCY rồi xem lại)'
+        :'(Chưa có Cont/Seal nào ghi nhận đúng ngày '+fd(dateStr)+' cho booking này — kiểm tra lại cột "Ngày" ở tab Cont/Seal)');
     const shipperKey=r.shipper||r.supplier||'';
     const shipperPt=(cache.partners&&cache.partners[shipperKey])||{};
     const mst=shipperPt.mst||'';
