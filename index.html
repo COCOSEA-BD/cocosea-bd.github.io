@@ -928,6 +928,9 @@ function renderTcRefund(){
   const tabs='<div class="vr-tabs">'
     +'<button class="vr-tab'+(S.view==='list'?' on':'')+'" onclick="_rfSet(\'view\',\'list\')"><i class="ti ti-list-details"></i>Danh sách lô XK<span class="cnt">'+lots.length+'</span></button>'
     +'<button class="vr-tab'+(S.view==='report'?' on':'')+'" onclick="_rfSet(\'view\',\'report\')"><i class="ti ti-report-money"></i>Báo cáo theo người nhận</button>'
+    +'<span style="flex:1"></span>'
+    +'<button class="btn sm" onclick="_rfExportExcel()" title="Xuất Excel đúng bộ lọc và chế độ xem đang chọn" style="color:#0F6E56;border-color:#0F6E56"><i class="ti ti-file-spreadsheet"></i> Xuất Excel</button>'
+    +'<button class="btn sm" onclick="_rfExportPdf()" title="Xuất PDF đúng bộ lọc và chế độ xem đang chọn" style="color:#b91c1c;border-color:#b91c1c"><i class="ti ti-file-type-pdf"></i> Xuất PDF</button>'
   +'</div>';
 
   const head='<div style="font-size:15px;font-weight:800;color:var(--text-primary);margin:1.1rem 0 .25rem;display:flex;align-items:center;gap:8px"><i class="ti ti-gift" style="color:#7c3aed"></i> Refund data — COM / KB của lô XK</div>'
@@ -1058,6 +1061,320 @@ function _rfReportHtml(lots){
   return '<div class="rf-wrap"><table class="rf-tbl"><thead><tr><th>Người nhận</th><th style="text-align:right">Số lô</th><th style="text-align:right">COM (VND)</th><th style="text-align:right">KB (VND)</th><th style="text-align:right">Tổng thực chi (VND)</th><th style="text-align:right">Đã thanh toán</th><th style="text-align:right">Chưa thanh toán</th></tr></thead><tbody>'+rowsHtml+foot+'</tbody></table></div>'
     +'<div class="rf-note">Bấm vào từng người nhận để xem chi tiết các lô. Báo cáo theo đúng bộ lọc ở trên (ETD, Carrier, Shipper, Loại, Thanh toán…).</div>';
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   A 3.12 — REFUND DATA: XUẤT EXCEL / PDF
+   Xuất đúng theo BỘ LỌC + CHẾ ĐỘ XEM đang chọn (Danh sách lô XK | Báo cáo theo người nhận) — cùng nguồn dữ liệu với màn hình
+   (_rfCompute / _rfReport). Lô xếp ETD sớm → trễ (quy ước mọi file xuất). Excel: layout SOA/VAT (ExcelJS). PDF: jsPDF landscape
+   theo layout phiếu lương/SOA (logo, tiêu đề + chip, thẻ bộ lọc, thẻ KPI, bảng, chân trang).
+   ═══════════════════════════════════════════════════════════════════════════ */
+const _RF_ST_TXT={filled:'Đã fill COM/KB',nonrf:'Non-RF',missing:'Thiếu data',optional:'Chưa fill (trước mốc)'};
+function _rfLocalYmd(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function _rfFilterInfo(S){
+  const all='Tất cả';
+  const etd=(S.from||S.to)?((S.from?fd(S.from):'…')+'  →  '+(S.to?fd(S.to):'…')):all;
+  return [['ETD',etd],['Người nhận',S.recipient||all],['Carrier',S.carrier||all],
+    ['Shipper',S.shipper||all],['Loại',({all:'COM + KB',com:'Chỉ COM',kb:'Chỉ KB'})[S.kind]||'COM + KB'],['Thanh toán',({all:all,paid:'Đã thanh toán',unpaid:'Chưa thanh toán'})[S.paid]||all],
+    ['Trạng thái',({all:all,missing:'Thiếu data',filled:'Đã fill',nonrf:'Non-RF',optional:'Trước mốc / chưa fill'})[S.status]||all],['Khóa lô',({all:all,open:'Chưa khóa',locked:'Đã khóa'})[S.lock]||all],['Tìm kiếm',S.q||'—']];
+}
+function _rfPayTxt(x){return x.paid?('Đã TT'+(x.row.apPaidDate?' '+(/^\d{4}-\d{2}-\d{2}/.test(x.row.apPaidDate)?fd(String(x.row.apPaidDate).slice(0,10)):x.row.apPaidDate):'')):'Chưa TT';}
+function _rfExportData(){
+  const S=window._rfState, D=_rfCompute();
+  const lots=_xlEtdAsc(D.lots,function(L){return L.r.etd;});
+  const K={n:lots.length,missing:0,filled:0,nonrf:0,total:0,unpaid:0,com:0,kb:0};
+  lots.forEach(function(L){
+    if(L.st==='missing')K.missing++; else if(L.st==='filled')K.filled++; else if(L.st==='nonrf')K.nonrf++;
+    L.rows.forEach(function(x){K.total+=x.vnd; if(!x.paid)K.unpaid+=x.vnd; if(x.kind==='com')K.com+=x.vnd; else K.kb+=x.vnd;});
+  });
+  const groups=_rfReport(lots);   // lô đã ETD sớm → trễ nên các khoản trong từng người nhận cũng theo thứ tự đó
+  const T={lots:{},com:0,kb:0,paid:0,unpaid:0}; groups.forEach(function(G){Object.keys(G.lots).forEach(function(id){T.lots[id]=1;});T.com+=G.com;T.kb+=G.kb;T.paid+=G.paid;T.unpaid+=G.unpaid;});
+  return {S:S,view:S.view==='report'?'report':'list',lots:lots,groups:groups,K:K,T:T,filters:_rfFilterInfo(S),
+    range:(S.from||S.to)?((S.from?fd(S.from):'…')+'  –  '+(S.to?fd(S.to):'…')):'Tất cả thời gian',today:fd(_rfLocalYmd()),
+    isEmpty:S.view==='report'?!groups.length:!lots.length};
+}
+function _rfRecLines(L,kind){
+  return L.rows.filter(function(x){return x.kind===kind;}).map(function(x){return {name:x.row.recipient||'',vnd:x.vnd,paid:x.paid};});
+}
+function _rfFileName(D,ext){
+  const S=D.S; const a=(S.from||'').replace(/-/g,''), b=(S.to||'').replace(/-/g,'');
+  return 'RefundData_'+(D.view==='report'?'NguoiNhan':'DanhSachLo')+'_'+(a||'all')+(b?'_'+b:'')+'.'+ext;
+}
+async function _rfLogoB64(){
+  try{
+    const lr=await fetch(new URL('icons/icon-navy-192.png',location.href).href);
+    if(lr&&lr.ok){const u8=new Uint8Array(await lr.arrayBuffer());let bin='';for(let i=0;i<u8.length;i++)bin+=String.fromCharCode(u8[i]);return btoa(bin);}
+  }catch(e){}
+  return null;
+}
+
+// ── Dựng 1 sheet Excel theo layout SOA/VAT: logo + tiêu đề + dòng bộ lọc + thẻ KPI + bảng + tổng + chữ ký ──
+// cfg: {name,title,sub,rbText,filters,kpis:[{label,val,fmt,color,isText}],cols:[{h,w,al,fmt,wrap}],rows:[{v:[],kind:'row|sub',st:{colIdx:{color,bold,fill}}}],total:{label,labelSpan,vals:{colIdx:n}},noFilter}
+function _rfXlSheet(wb,logoId,cfg){
+  const C={primary:'FF0F766E',secondary:'FF0F4C81',border:'FFD8DEDC',textDark:'FF1A2E2A',textGray:'FF667085'};
+  const fill=function(c){return {type:'pattern',pattern:'solid',fgColor:{argb:c}};};
+  const thinB=function(color){const s={style:'thin',color:{argb:color||C.border}};return {top:s,left:s,bottom:s,right:s};};
+  const ws=wb.addWorksheet(cfg.name,{pageSetup:{orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0,margins:{left:0.3,right:0.3,top:0.4,bottom:0.4,header:0.2,footer:0.2}},views:[{showGridLines:false}]});
+  const LC=cfg.cols.length; ws.columns=cfg.cols.map(function(c){return {width:c.w};});
+  const rb=Math.max(3,Math.floor(LC/3)), rbStart=LC-rb+1, tStart=4, tEnd=rbStart-1;
+  if(logoId!==null){try{ws.addImage(logoId,{tl:{col:0.15,row:0.15},ext:{width:38,height:38}});}catch(e){}}
+  ws.getRow(1).height=24; ws.getRow(2).height=17; ws.getRow(3).height=16;
+  ws.mergeCells(1,2,1,3); {const c=ws.getCell(1,2);c.value='COCOSEA CO., LTD';c.font={bold:true,size:15,color:{argb:C.secondary}};c.alignment={horizontal:'left',vertical:'middle'};}
+  ws.mergeCells(2,2,2,3); {const c=ws.getCell(2,2);c.value='Keep Going – Keep Growing';c.font={bold:true,italic:true,size:9,color:{argb:C.primary}};c.alignment={horizontal:'left',vertical:'top'};}
+  ws.mergeCells(1,tStart,1,tEnd); {const c=ws.getCell(1,tStart);c.value=cfg.title;const _avail=cfg.cols.slice(tStart-1,tEnd).reduce(function(a,x){return a+x.w;},0);c.font={bold:true,size:Math.max(10,Math.min(18,Math.floor(_avail/Math.max(1,cfg.title.length)*8.5))),color:{argb:C.secondary}};c.alignment={horizontal:'center',vertical:'middle'};}
+  ws.mergeCells(2,tStart,2,tEnd); {const c=ws.getCell(2,tStart);c.value=cfg.sub;c.font={bold:true,size:10,color:{argb:'FFFFFFFF'}};c.alignment={horizontal:'center',vertical:'middle'};c.fill=fill('FF103A6F');}
+  ws.mergeCells(1,rbStart,3,LC); {const c=ws.getCell(1,rbStart);
+    c.value={richText:[{font:{bold:true,size:10,color:{argb:C.secondary}},text:cfg.rbTitle+'\n'},{font:{size:8.5,color:{argb:C.textGray}},text:cfg.rbText}]};
+    c.alignment={horizontal:'left',vertical:'top',wrapText:true};}
+  // dòng bộ lọc đang áp dụng
+  ws.mergeCells(4,1,4,LC); {const c=ws.getCell(4,1);c.value={richText:[{font:{bold:true,size:9,color:{argb:C.secondary}},text:'BỘ LỌC ĐANG ÁP DỤNG:  '},{font:{size:9,color:{argb:C.textDark}},text:cfg.filters}]};
+    c.alignment={horizontal:'left',vertical:'middle',wrapText:true,indent:1};c.fill=fill('FFF7F9F8');c.border=thinB();}
+  ws.getRow(4).height=Math.max(22,Math.ceil((cfg.filters.length+22)/(cfg.cols.reduce(function(a,c){return a+c.w;},0)*1.05))*13+8);
+  ws.getRow(5).height=8;
+  // thẻ KPI — chia đều theo bề rộng cột
+  const cumW=[0]; cfg.cols.forEach(function(c,i){cumW.push(cumW[i]+c.w);}); const tw=cumW[LC], nK=cfg.kpis.length;
+  ws.getRow(6).height=26; ws.getRow(7).height=24;
+  let start=1;
+  cfg.kpis.forEach(function(k,i){
+    const target=tw*(i+1)/nK, remain=nK-1-i; let end=start;
+    while(end<LC-remain&&cumW[end]<target-0.001)end++;
+    if(i===nK-1)end=LC;
+    ws.mergeCells(6,start,6,end); const lc=ws.getCell(6,start); lc.value=k.label; lc.font={bold:true,size:8.5,color:{argb:C.textGray}}; lc.alignment={horizontal:'center',vertical:'bottom',wrapText:true};
+    ws.mergeCells(7,start,7,end); const nc=ws.getCell(7,start); nc.value=k.val; if(!k.isText)nc.numFmt=k.fmt||'#,##0'; nc.font={bold:true,size:12.5,color:{argb:k.color||C.textDark}}; nc.alignment={horizontal:'center',vertical:'top'};
+    for(let rr=6;rr<=7;rr++)for(let cc=start;cc<=end;cc++){ws.getCell(rr,cc).border=thinB();ws.getCell(rr,cc).fill=fill('FFFFFFFF');}
+    start=end+1;
+  });
+  ws.getRow(8).height=8;
+  // bảng
+  const HEAD=9; ws.getRow(HEAD).height=30;
+  cfg.cols.forEach(function(c,j){const x=ws.getCell(HEAD,j+1);x.value=c.h;x.font={bold:true,size:9,color:{argb:'FFFFFFFF'}};x.fill=fill(C.secondary);x.alignment={horizontal:'center',vertical:'middle',wrapText:true};x.border=thinB(C.secondary);});
+  ws.views=[{state:'frozen',ySplit:HEAD,showGridLines:false}];
+  if(!cfg.noFilter)ws.autoFilter={from:{row:HEAD,column:1},to:{row:HEAD,column:LC}};
+  ws.pageSetup.printTitlesRow=HEAD+':'+HEAD;
+  let rIdx=HEAD+1, zebra=0;
+  cfg.rows.forEach(function(R){
+    const isSub=R.kind==='sub'; if(!isSub)zebra++;
+    const bg=isSub?'FFE6F4F1':(zebra%2===1?'FFFFFFFF':'FFF7F8FA');
+    const rr=ws.getRow(rIdx);
+    let lines=1;
+    R.v.forEach(function(v,j){
+      const col=cfg.cols[j]; const c=rr.getCell(j+1); c.value=(v===undefined?null:v);
+      c.font={size:9.5,bold:isSub,color:{argb:isSub?C.primary:C.textDark}}; c.border=thinB(); c.fill=fill(bg);
+      c.alignment={vertical:col.wrap?'top':'middle',horizontal:col.al||'left',wrapText:!!col.wrap};
+      if(col.fmt&&typeof v==='number')c.numFmt=col.fmt;
+      if(col.wrap&&typeof v==='string'){let n=0;v.split('\n').forEach(function(ln){n+=Math.max(1,Math.ceil(ln.length/Math.max(8,col.w*1.05)));});if(n>lines)lines=n;}
+      const st=R.st&&R.st[j]; if(st){c.font=Object.assign({},c.font,{color:{argb:st.color||C.textDark},bold:st.bold!=null?st.bold:c.font.bold}); if(st.fill)c.fill=fill(st.fill);}
+    });
+    rr.height=Math.max(isSub?19:18,lines*12.8+5);
+    rIdx++;
+  });
+  if(cfg.total){
+    ws.getRow(rIdx).height=22;
+    const span=cfg.total.labelSpan; ws.mergeCells(rIdx,1,rIdx,span);
+    const lc=ws.getCell(rIdx,1); lc.value=cfg.total.label; lc.alignment={horizontal:'left',vertical:'middle',indent:1}; lc.font={bold:true,size:11,color:{argb:'FFFFFFFF'}}; lc.fill=fill(C.primary);
+    for(let cc=1;cc<=LC;cc++){const c=ws.getCell(rIdx,cc);c.fill=fill(C.primary);c.border=thinB();}
+    Object.keys(cfg.total.vals).forEach(function(k){const c=ws.getCell(rIdx,+k+1);c.value=cfg.total.vals[k];c.numFmt=(cfg.cols[+k].fmt||'#,##0');c.font={bold:true,size:11,color:{argb:'FFFFFFFF'}};c.alignment={horizontal:'right',vertical:'middle'};});
+    rIdx+=2;
+  } else rIdx+=1;
+  ws.mergeCells(rIdx,1,rIdx,Math.min(LC,4)); ws.getCell(rIdx,1).value='Báo cáo được tạo tự động từ CocoFlow ERP theo bộ lọc đang chọn. Số liệu quản trị — cần đối chiếu với thanh toán thực tế.'; ws.getCell(rIdx,1).font={italic:true,size:8,color:{argb:C.textGray}};
+  const sg=Math.max(5,Math.floor(LC/2)); ws.mergeCells(rIdx,sg,rIdx,Math.min(LC,sg+1)); ws.getCell(rIdx,sg).value='Người lập'; ws.getCell(rIdx,sg).font={bold:true,size:8.5,color:{argb:C.textDark}}; ws.getCell(rIdx,sg).alignment={horizontal:'center'};
+  if(sg+2<=LC){ws.mergeCells(rIdx,sg+2,rIdx,LC); ws.getCell(rIdx,sg+2).value='Người duyệt'; ws.getCell(rIdx,sg+2).font={bold:true,size:8.5,color:{argb:C.textDark}}; ws.getCell(rIdx,sg+2).alignment={horizontal:'center'};}
+  return ws;
+}
+
+async function _rfExportExcel(){
+  const ExcelJS=window.ExcelJS;
+  if(!ExcelJS){toast('Đang tải thư viện Excel, thử lại sau','error');return;}
+  const D=_rfExportData();
+  if(D.isEmpty){toast('Không có dữ liệu để xuất (theo bộ lọc hiện tại)','error');return;}
+  const K=D.K, RED='FFDC2626', GRN='FF16A34A', AMB='FFB45309';
+  const filtersTxt=D.filters.map(function(f){return f[0]+': '+f[1];}).join('   •   ');
+  const sub=D.range+'   (theo ETD)';
+  setLoading(true,'Đang tạo Excel...');
+  try{
+    const b64=await _rfLogoB64();
+    const wb=new ExcelJS.Workbook(); wb.creator='CocoFlow ERP'; wb.created=new Date();
+    let logoId=null; if(b64){try{logoId=wb.addImage({base64:b64,extension:'png'});}catch(e){logoId=null;}}
+    const kpis=[
+      {label:'LÔ XK TRONG BỘ LỌC',val:K.n,fmt:'0',color:'FF0F4C81'},
+      {label:'THIẾU DATA (BẮT BUỘC)',val:K.missing,fmt:'0',color:RED},
+      {label:'ĐÃ FILL COM/KB',val:K.filled,fmt:'0',color:'FF0F6E56'},
+      {label:'NON-RF',val:K.nonrf,fmt:'0',color:'FF475467'},
+      {label:'TỔNG THỰC CHI (VND)',val:K.total,fmt:'#,##0',color:'FF0F4C81'},
+      {label:'CHƯA THANH TOÁN (VND)',val:K.unpaid,fmt:'#,##0',color:AMB}];
+    const stClr=function(st){return st==='missing'?{color:RED,bold:true}:(st==='filled'?{color:GRN,bold:true}:{color:'FF667085',bold:true});};
+    const payClr=function(paid){return {color:paid?GRN:AMB,bold:true};};
+    if(D.view==='list'){
+      const cols=[{h:'STT',w:6,al:'center'},{h:'JOB / BOOKING',w:21,wrap:true},{h:'MBL',w:17},{h:'ETD',w:13,al:'center'},{h:'CARRIER',w:14},{h:'SHIPPER',w:22,wrap:true},{h:'POD',w:15},{h:'VOL',w:11,al:'center'},
+        {h:'COM — NGƯỜI NHẬN / SỐ TIỀN (VND)',w:36,wrap:true},{h:'KB — NGƯỜI NHẬN / SỐ TIỀN (VND)',w:36,wrap:true},{h:'COM (VND)',w:14,al:'right',fmt:'#,##0'},{h:'KB (VND)',w:14,al:'right',fmt:'#,##0'},
+        {h:'TỔNG THỰC CHI (VND)',w:16,al:'right',fmt:'#,##0'},{h:'ĐÃ TT (VND)',w:14,al:'right',fmt:'#,##0'},{h:'CHƯA TT (VND)',w:14,al:'right',fmt:'#,##0'},{h:'TRẠNG THÁI',w:17,al:'center',wrap:true},{h:'NON-RF',w:9,al:'center'},{h:'KHÓA LÔ',w:9,al:'center'}];
+      const txtLines=function(L,kind){const a=_rfRecLines(L,kind);return a.length?a.map(function(x){return x.name+':  '+_rfN(x.vnd)+(x.paid?'  (Đã TT)':'  (Chưa TT)');}).join('\n'):'—';};
+      const rows=D.lots.map(function(L,i){
+        const r=L.r; let com=0,kb=0,paid=0,unp=0;
+        L.rows.forEach(function(x){if(x.kind==='com')com+=x.vnd;else kb+=x.vnd; if(x.paid)paid+=x.vnd;else unp+=x.vnd;});
+        return {v:[i+1,(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),r.mblNo||'',fd(r.etd),r.carrier||'',L.shipper||'',r.pod||'',(r.vol?String(r.vol):'')+(r.typeCont?'×'+r.typeCont:''),
+          txtLines(L,'com'),txtLines(L,'kb'),com,kb,com+kb,paid,unp,(_RF_ST_TXT[L.st]||''),(r.nonRf&&!_rfFilled(r))?'Có':'',r.locked?'Đã khóa':''],
+          st:{1:{color:'FF0F4C81',bold:true},15:stClr(L.st),14:{color:unp>0?AMB:'FF1A2E2A'}}};
+      });
+      const tv={10:K.com,11:K.kb,12:K.total,13:K.total-K.unpaid,14:K.unpaid};
+      _rfXlSheet(wb,logoId,{name:'Danh sach lo XK',title:'BÁO CÁO REFUND DATA — COM / KB LÔ XK',sub:sub,rbTitle:'DANH SÁCH LÔ XK',
+        rbText:K.n+' lô · '+D.groups.length+' người nhận\nCOM = hoa hồng Sale line theo Carrier · KB = hoa hồng Booking Party/Shipper',filters:filtersTxt,kpis:kpis,cols:cols,rows:rows,
+        total:{label:'TỔNG CỘNG — '+K.n+' LÔ XK',labelSpan:10,vals:tv}});
+      // sheet 2: chi tiết từng khoản COM/KB
+      const c2=[{h:'STT',w:6,al:'center'},{h:'JOB / BOOKING',w:21,wrap:true},{h:'MBL',w:17},{h:'ETD',w:13,al:'center'},{h:'CARRIER',w:14},{h:'SHIPPER',w:24,wrap:true},{h:'LOẠI',w:8,al:'center'},{h:'NGƯỜI NHẬN',w:28,wrap:true},
+        {h:'THÀNH TIỀN',w:15,al:'right',fmt:'#,##0'},{h:'TIỀN TỆ',w:8,al:'center'},{h:'THỰC CHI (VND)',w:16,al:'right',fmt:'#,##0'},{h:'THANH TOÁN',w:16,al:'center'}];
+      const r2=[]; let n2=0;
+      D.lots.forEach(function(L){L.rows.forEach(function(x){n2++;const r=L.r;
+        r2.push({v:[n2,(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),r.mblNo||'',fd(r.etd),r.carrier||'',L.shipper||'',x.kind==='com'?'COM':'KB',x.row.recipient||'',x.tt,x.cur,Math.round(x.vnd),_rfPayTxt(x)],st:{1:{color:'FF0F4C81',bold:true},11:payClr(x.paid)}});});});
+      if(r2.length)_rfXlSheet(wb,logoId,{name:'Chi tiet COM-KB',title:'CHI TIẾT TỪNG KHOẢN COM / KB',sub:sub,rbTitle:'CHI TIẾT KHOẢN COM / KB',rbText:r2.length+' khoản · theo cùng bộ lọc',
+        filters:filtersTxt,kpis:kpis,cols:c2,rows:r2,total:{label:'TỔNG THỰC CHI — '+r2.length+' KHOẢN',labelSpan:10,vals:{10:K.total}}});
+    }else{
+      const cols=[{h:'STT',w:6,al:'center'},{h:'NGƯỜI NHẬN',w:30,wrap:true},{h:'ĐỐI TÁC CRM',w:26,wrap:true},{h:'SỐ LÔ',w:9,al:'center'},{h:'COM (VND)',w:16,al:'right',fmt:'#,##0'},{h:'KB (VND)',w:16,al:'right',fmt:'#,##0'},
+        {h:'TỔNG THỰC CHI (VND)',w:19,al:'right',fmt:'#,##0'},{h:'ĐÃ THANH TOÁN (VND)',w:18,al:'right',fmt:'#,##0'},{h:'CHƯA THANH TOÁN (VND)',w:18,al:'right',fmt:'#,##0'}];
+      const rows=D.groups.map(function(G,i){return {v:[i+1,G.name,Object.keys(G.partners).join(', '),Object.keys(G.lots).length,G.com,G.kb,G.com+G.kb,G.paid,G.unpaid],st:{1:{color:'FF0F4C81',bold:true},8:{color:G.unpaid>0?AMB:GRN,bold:true}}};});
+      const kp2=[{label:'SỐ NGƯỜI NHẬN',val:D.groups.length,fmt:'0',color:'FF0F4C81'},{label:'SỐ LÔ CÓ KHOẢN',val:Object.keys(D.T.lots).length,fmt:'0',color:'FF0F4C81'},{label:'COM (VND)',val:D.T.com,color:'FF0F4C81'},{label:'KB (VND)',val:D.T.kb,color:'FF7C3AED'},
+        {label:'TỔNG THỰC CHI (VND)',val:D.T.com+D.T.kb,color:RED},{label:'CHƯA THANH TOÁN (VND)',val:D.T.unpaid,color:AMB}];
+      _rfXlSheet(wb,logoId,{name:'Theo nguoi nhan',title:'BÁO CÁO REFUND THEO NGƯỜI NHẬN',sub:sub,rbTitle:'COM / KB THEO NGƯỜI NHẬN',rbText:D.groups.length+' người nhận · '+Object.keys(D.T.lots).length+' lô\nChỉ gồm các dòng đã có số tiền > 0',
+        filters:filtersTxt,kpis:kp2,cols:cols,rows:rows,total:{label:'TỔNG ('+D.groups.length+' NGƯỜI NHẬN)',labelSpan:3,vals:{3:Object.keys(D.T.lots).length,4:D.T.com,5:D.T.kb,6:D.T.com+D.T.kb,7:D.T.paid,8:D.T.unpaid}}});
+      // sheet 2: chi tiết theo người nhận (có dòng cộng từng người)
+      const c2=[{h:'STT',w:6,al:'center'},{h:'NGƯỜI NHẬN',w:28,wrap:true},{h:'JOB / BOOKING',w:21,wrap:true},{h:'MBL',w:17},{h:'ETD',w:13,al:'center'},{h:'CARRIER',w:14},{h:'SHIPPER',w:24,wrap:true},{h:'LOẠI',w:8,al:'center'},
+        {h:'THÀNH TIỀN',w:15,al:'right',fmt:'#,##0'},{h:'TIỀN TỆ',w:8,al:'center'},{h:'THỰC CHI (VND)',w:16,al:'right',fmt:'#,##0'},{h:'THANH TOÁN',w:16,al:'center'}];
+      const r2=[]; let n2=0;
+      D.groups.forEach(function(G){
+        G.items.forEach(function(it){n2++;const r=it.r,x=it.x;
+          r2.push({v:[n2,G.name,(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),r.mblNo||'',fd(r.etd),r.carrier||'',r.shipper||r.supplier||'',x.kind==='com'?'COM':'KB',x.tt,x.cur,Math.round(x.vnd),_rfPayTxt(x)],st:{2:{color:'FF0F4C81',bold:true},11:payClr(x.paid)}});});
+        r2.push({kind:'sub',v:['','TỔNG — '+G.name,'','','','','','','','',Math.round(G.com+G.kb),'Chưa TT: '+_rfN(G.unpaid)]});
+      });
+      _rfXlSheet(wb,logoId,{name:'Chi tiet theo nguoi nhan',title:'CHI TIẾT COM / KB THEO NGƯỜI NHẬN',sub:sub,rbTitle:'CHI TIẾT TỪNG KHOẢN',rbText:n2+' khoản · '+D.groups.length+' người nhận',
+        filters:filtersTxt,kpis:kp2,cols:c2,rows:r2,noFilter:true,total:{label:'TỔNG THỰC CHI — '+n2+' KHOẢN',labelSpan:10,vals:{10:D.T.com+D.T.kb}}});
+    }
+    const buf=await wb.xlsx.writeBuffer();
+    const blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=_rfFileName(D,'xlsx'); a.click(); URL.revokeObjectURL(url);
+    toast('Đã xuất Excel Refund data ('+(D.view==='report'?D.groups.length+' người nhận':K.n+' lô')+')');
+  }catch(e){toast('Lỗi xuất Excel: '+e.message,'error');console.error(e);}
+  setLoading(false);
+}
+
+// ── PDF (jsPDF + autoTable, A4 ngang) — cùng phong cách phiếu lương / SOA ──
+function _rfPdfBuild(D,logo){
+  const NS=window.jspdf; const doc=new NS.jsPDF({unit:'mm',format:'a4',orientation:'landscape'});
+  _registerRobotoFont(doc); doc.setFont('Roboto','normal');
+  const PW=297,PH=210,ML=10,MR=10,CW=PW-ML-MR;
+  const NAVY=[16,58,111],TEAL=[15,118,110],AMBER=[180,83,9],GREY=[100,116,139],INK=[26,46,42],LIGHTBG=[239,246,255],BORDERC=[219,234,254],LIGHTGRAY=[247,248,250],RED=[220,38,38],GREEN=[22,101,52],PURPLE=[124,58,237];
+  const co=_coInfo(); const K=D.K;
+  let y=14;
+  const txt=function(t,x,yy,o){doc.text(String(t),x,yy,o||{});};
+  const setF=function(style,size,col){doc.setFont('Roboto',style);doc.setFontSize(size);doc.setTextColor(col[0],col[1],col[2]);};
+  const need=function(h){ if(y+h>PH-16){doc.addPage();y=14;} };
+  // HEADER
+  let tx=ML; if(logo){try{doc.addImage(logo,'PNG',ML,y-5.5,13,13,undefined,'FAST');tx=ML+17;}catch(e){}}
+  setF('bold',15,NAVY); txt((co.name||'COCO SEA CO., LTD').toUpperCase(),tx,y);
+  setF('normal',8.5,TEAL); txt('Keep Going . Keep Growing',tx,y+5);
+  setF('bold',17,NAVY); txt(D.view==='report'?'BÁO CÁO REFUND THEO NGƯỜI NHẬN':'BÁO CÁO REFUND DATA — COM / KB LÔ XK',PW-MR,y,{align:'right'});
+  setF('normal',8,GREY); txt((D.view==='report'?'Tổng hợp COM / KB theo người nhận':'Danh sách lô XK và khoản COM / KB')+'  •  Currency: VND',PW-MR,y+5,{align:'right'});
+  const chipY=y+8,chipH=8.5; doc.setFont('Roboto','bold'); doc.setFontSize(8.3);
+  const w1=Math.max(doc.getTextWidth(D.range),doc.getTextWidth('KỲ ETD'))+6,w2=Math.max(doc.getTextWidth(D.today),doc.getTextWidth('NGÀY LẬP'))+6;
+  const x2=PW-MR-w2,x1=x2-3-w1;
+  const chip=function(cx,cw,l,v){doc.setFillColor(LIGHTBG[0],LIGHTBG[1],LIGHTBG[2]);doc.setDrawColor(BORDERC[0],BORDERC[1],BORDERC[2]);doc.setLineWidth(0.2);doc.roundedRect(cx,chipY,cw,chipH,1.3,1.3,'FD');setF('normal',6.2,GREY);txt(l,cx+3,chipY+3.3);setF('bold',8.3,NAVY);txt(v,cx+3,chipY+7);};
+  chip(x1,w1,'KỲ ETD',D.range); chip(x2,w2,'NGÀY LẬP',D.today);
+  y=chipY+chipH+3.5; doc.setDrawColor(TEAL[0],TEAL[1],TEAL[2]); doc.setLineWidth(0.9); doc.line(ML,y,PW-MR,y); y+=5;
+  // THẺ BỘ LỌC (3 cột × 3 hàng)
+  const rowH=5.4, fh=6.5+3.2+3*rowH+0.8;
+  doc.setDrawColor(BORDERC[0],BORDERC[1],BORDERC[2]); doc.setLineWidth(0.15); doc.setFillColor(255,255,255); doc.roundedRect(ML,y,CW,fh,1.5,1.5,'FD');
+  doc.setFillColor(NAVY[0],NAVY[1],NAVY[2]); doc.roundedRect(ML,y,CW,6.5,1.5,1.5,'F'); doc.rect(ML,y+3.2,CW,3.3,'F');
+  setF('bold',8,[255,255,255]); txt('BỘ LỌC ĐANG ÁP DỤNG',ML+3,y+4.5);
+  const cw3=CW/3;
+  D.filters.forEach(function(f,i){
+    const cx=ML+(i%3)*cw3+3, cy=y+6.5+4.4+Math.floor(i/3)*rowH;
+    setF('normal',7.4,GREY); txt(f[0],cx,cy); setF('bold',8,INK); txt(doc.splitTextToSize(String(f[1]),cw3-34)[0],cx+24,cy);
+  });
+  y+=fh+4;
+  // 6 KPI
+  const kg=3,kw=(CW-kg*5)/6,kh=15;
+  const kpi=function(i,label,val,col,fillIt){
+    const x=ML+i*(kw+kg);
+    if(fillIt){doc.setFillColor(col[0],col[1],col[2]);doc.roundedRect(x,y,kw,kh,1.8,1.8,'F');}
+    else{doc.setFillColor(255,255,255);doc.setDrawColor(BORDERC[0],BORDERC[1],BORDERC[2]);doc.setLineWidth(0.2);doc.roundedRect(x,y,kw,kh,1.8,1.8,'FD');}
+    setF('normal',6.4,fillIt?[220,252,247]:GREY); txt(label.toUpperCase(),x+3,y+4.8); setF('bold',11,fillIt?[255,255,255]:col); txt(val,x+3,y+11.4);
+  };
+  if(D.view==='report'){
+    kpi(0,'Người nhận',String(D.groups.length),NAVY); kpi(1,'Số lô có khoản',String(Object.keys(D.T.lots).length),NAVY); kpi(2,'COM (VND)',_rfN(D.T.com),NAVY);
+    kpi(3,'KB (VND)',_rfN(D.T.kb),PURPLE); kpi(4,'Tổng thực chi (VND)',_rfN(D.T.com+D.T.kb),TEAL,true); kpi(5,'Chưa thanh toán (VND)',_rfN(D.T.unpaid),AMBER);
+  }else{
+    kpi(0,'Lô XK trong bộ lọc',String(K.n),NAVY); kpi(1,'Thiếu data (bắt buộc)',String(K.missing),RED); kpi(2,'Đã fill COM/KB',String(K.filled),GREEN);
+    kpi(3,'Non-RF',String(K.nonrf),GREY); kpi(4,'Tổng thực chi (VND)',_rfN(K.total),TEAL,true); kpi(5,'Chưa thanh toán (VND)',_rfN(K.unpaid),AMBER);
+  }
+  y+=kh+5;
+  const sec=function(label){need(16);doc.setFillColor(TEAL[0],TEAL[1],TEAL[2]);doc.rect(ML,y,1.2,5.2,'F');setF('bold',9.5,NAVY);txt(label.toUpperCase(),ML+3.2,y+4);y+=7;};
+  const head={font:'Roboto',fillColor:NAVY,textColor:255,fontStyle:'bold',fontSize:7.6,halign:'center',valign:'middle'};
+  const base={font:'Roboto',fontSize:7.9,cellPadding:{top:1.5,bottom:1.5,left:1.9,right:1.9},lineColor:BORDERC,lineWidth:0.1,textColor:INK,overflow:'linebreak',valign:'top'};
+  const marg0=null;
+  const foot={font:'Roboto',fillColor:TEAL,textColor:255,fontStyle:'bold',fontSize:8.2};
+  const marg={left:ML,right:MR,bottom:16};
+  const pay=function(paid){return paid?'Đã TT':'Chưa TT';};
+  if(D.view==='list'){
+    sec('Danh sách lô XK ('+K.n+' lô)');
+    const lines=function(L,kind){const a=_rfRecLines(L,kind);return a.length?a.map(function(x){return x.name+' — '+_rfN(x.vnd)+' ['+pay(x.paid)+']';}).join('\n'):'—';};
+    const body=D.lots.map(function(L,i){
+      const r=L.r,sum=L.rows.reduce(function(a,x){return a+x.vnd;},0),np=L.rows.filter(function(x){return x.paid;}).length;
+      return [(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),fd(r.etd),r.carrier||'—',L.shipper||'—',(r.pod||'—')+'\n'+((r.vol?r.vol:'')+' '+(r.typeCont||'')).trim(),
+        lines(L,'com'),lines(L,'kb'),L.rows.length?(_rfN(sum)+'\n'+np+'/'+L.rows.length+' đã TT'):'—',(_RF_ST_TXT[L.st]||'')+(r.locked?'\nĐã khóa':'')];
+    });
+    body.push([{content:'TỔNG CỘNG — '+K.n+' LÔ XK   (COM '+_rfN(K.com)+'  •  KB '+_rfN(K.kb)+')',colSpan:7,styles:{halign:'left'}},{content:_rfN(K.total),styles:{halign:'right'}},{content:'Chưa TT: '+_rfN(K.unpaid),styles:{halign:'center'}}]);
+    const last=body.length-1;
+    doc.autoTable({startY:y,margin:marg,rowPageBreak:'avoid',head:[['Job ID / Booking','ETD','Carrier','Shipper','POD / Vol','COM (VND)','KB (VND)','Tổng thực chi','Trạng thái']],body:body,theme:'grid',headStyles:head,styles:base,alternateRowStyles:{fillColor:LIGHTGRAY},
+      columnStyles:{0:{cellWidth:28,fontStyle:'bold',textColor:NAVY},1:{cellWidth:23,halign:'center'},2:{cellWidth:20},3:{cellWidth:'auto'},4:{cellWidth:23},5:{cellWidth:50},6:{cellWidth:48},7:{cellWidth:24,halign:'right',fontStyle:'bold'},8:{cellWidth:25,halign:'center'}},
+      didParseCell:function(h){ if(h.section==='body'&&h.row.index===last){Object.assign(h.cell.styles,foot);} else if(h.section==='body'&&h.column.index===8){const st=D.lots[h.row.index]&&D.lots[h.row.index].st; h.cell.styles.textColor=st==='missing'?RED:(st==='filled'?GREEN:GREY); h.cell.styles.fontStyle='bold';} }});
+    y=doc.lastAutoTable.finalY+4;
+  }else{
+    sec('Tổng hợp theo người nhận ('+D.groups.length+')');
+    const body=D.groups.map(function(G,i){return [String(i+1),G.name+(Object.keys(G.partners).filter(function(k){return k!==G.name;}).length?'\n'+Object.keys(G.partners).filter(function(k){return k!==G.name;}).join(', '):''),String(Object.keys(G.lots).length),_rfN(G.com),_rfN(G.kb),_rfN(G.com+G.kb),_rfN(G.paid),_rfN(G.unpaid)];});
+    body.push([{content:'TỔNG ('+D.groups.length+' người nhận)',colSpan:2,styles:{halign:'left'}},String(Object.keys(D.T.lots).length),_rfN(D.T.com),_rfN(D.T.kb),_rfN(D.T.com+D.T.kb),_rfN(D.T.paid),_rfN(D.T.unpaid)]);
+    const last=body.length-1;
+    doc.autoTable({startY:y,margin:marg,rowPageBreak:'avoid',head:[['#','Người nhận','Số lô','COM (VND)','KB (VND)','Tổng thực chi (VND)','Đã thanh toán','Chưa thanh toán']],body:body,theme:'grid',headStyles:head,styles:base,alternateRowStyles:{fillColor:LIGHTGRAY},
+      columnStyles:{0:{cellWidth:10,halign:'center'},1:{cellWidth:'auto',fontStyle:'bold'},2:{cellWidth:16,halign:'center'},3:{cellWidth:30,halign:'right'},4:{cellWidth:30,halign:'right'},5:{cellWidth:36,halign:'right',fontStyle:'bold'},6:{cellWidth:32,halign:'right',textColor:GREEN},7:{cellWidth:32,halign:'right',textColor:AMBER,fontStyle:'bold'}},
+      didParseCell:function(h){ if(h.section==='body'&&h.row.index===last){Object.assign(h.cell.styles,foot);} }});
+    y=doc.lastAutoTable.finalY+5;
+    sec('Chi tiết theo người nhận');
+    D.groups.forEach(function(G){
+      need(26);
+      setF('bold',8.6,NAVY); txt(G.name+'  —  '+G.items.length+' khoản · '+Object.keys(G.lots).length+' lô',ML,y+3);
+      setF('normal',7.8,GREY); txt('COM '+_rfN(G.com)+'  •  KB '+_rfN(G.kb)+'  •  Tổng '+_rfN(G.com+G.kb)+'  •  Đã TT '+_rfN(G.paid)+'  •  Chưa TT '+_rfN(G.unpaid),PW-MR,y+3,{align:'right'}); y+=5;
+      const b2=G.items.map(function(it){const r=it.r,x=it.x;return [(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),fd(r.etd),r.carrier||'',r.shipper||r.supplier||'',x.kind==='com'?'COM':'KB',_rfN(x.tt)+' '+x.cur,_rfN(x.vnd),_rfPayTxt(x)];});
+      doc.autoTable({startY:y,margin:marg,rowPageBreak:'avoid',head:[['Job ID / Booking','ETD','Carrier','Shipper','Loại','Thành tiền','Thực chi (VND)','Thanh toán']],body:b2,theme:'grid',headStyles:Object.assign({},head,{fillColor:TEAL}),styles:Object.assign({},base,{fontSize:7.6}),
+        columnStyles:{0:{cellWidth:36,fontStyle:'bold',textColor:NAVY},1:{cellWidth:24,halign:'center'},2:{cellWidth:26},3:{cellWidth:'auto'},4:{cellWidth:14,halign:'center',fontStyle:'bold'},5:{cellWidth:30,halign:'right'},6:{cellWidth:30,halign:'right',fontStyle:'bold'},7:{cellWidth:30,halign:'center'}},
+        didParseCell:function(h){ if(h.section==='body'&&h.column.index===7){const it=G.items[h.row.index]; h.cell.styles.textColor=(it&&it.x.paid)?GREEN:AMBER; h.cell.styles.fontStyle='bold';} }});
+      y=doc.lastAutoTable.finalY+5;
+    });
+  }
+  // ghi chú
+  need(14); setF('italic',7.6,GREY); txt('Báo cáo tạo tự động từ CocoFlow ERP theo bộ lọc và chế độ xem đang chọn. Số tiền = “Số tiền thực chi” (VND) đã tính trong từng lô. Số liệu quản trị — cần đối chiếu với thanh toán thực tế.',ML,y+3);
+  // chân trang mỗi trang
+  const n=doc.getNumberOfPages();
+  for(let p=1;p<=n;p++){
+    doc.setPage(p); doc.setFillColor(NAVY[0],NAVY[1],NAVY[2]); doc.roundedRect(ML,PH-12,CW,7.5,1.5,1.5,'F');
+    setF('bold',8,[255,255,255]); txt((co.name||'COCO SEA CO., LTD').toUpperCase(),ML+4,PH-7.2);
+    setF('italic',7.2,[203,213,225]); txt('Refund data — '+(D.view==='report'?'theo người nhận':'danh sách lô XK')+'  •  Trang '+p+'/'+n,PW-MR-4,PH-7.2,{align:'right'});
+  }
+  return doc;
+}
+function _rfExportPdf(){
+  const D=_rfExportData();
+  if(D.isEmpty){toast('Không có dữ liệu để xuất (theo bộ lọc hiện tại)','error');return;}
+  setLoading(true,'Đang tạo PDF...');
+  _loadJsPdf(function(){
+    _psLogo(function(logo){
+      try{
+        const doc=_rfPdfBuild(D,logo);
+        doc.save(_rfFileName(D,'pdf'));
+        toast('Đã xuất PDF Refund data ('+(D.view==='report'?D.groups.length+' người nhận':D.K.n+' lô')+')');
+      }catch(e){toast('Lỗi xuất PDF: '+e.message,'error');console.error(e);}
+      setLoading(false);
+    });
+  });
+}
+Object.assign(window,{_rfExportExcel,_rfExportPdf,_rfExportData,_rfPdfBuild,_rfXlSheet});
+
 Object.assign(window,{_rfBulkPay,_rfTick,_rfTickAll,_rfCanPay,renderTcRefund,_rfSet,_rfReset,_rfToggleOpen,_rfSaveCutoff,_rfLoadSettings,_rfApplies,_rfStatus,_rfFilled});
 
 // Persist the current SVCS catalog to Firestore
@@ -1792,7 +2109,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.11';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.12';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -9667,6 +9984,7 @@ function _bulkReadRows(){
 //   • Lô đã có (khớp booking)   → so sánh Cnee / POD / Vol / Số INV, CẢNH BÁO nếu lệch; mặc định KHÔNG sửa gì
 //   • Ô không chắc chắn (Cnee/POD không khớp hoặc khớp nhiều, AI không chắc, booking lạ) → tô vàng + chọn tay
 // Số INV → Document Maker › Số chứng từ (docData.invoiceNo / pklNo). Đơn giá + 4 cột ghi chú + chú đỏ → Ghi chú (remark).
+// A 3.12: Finance › Refund data — nút Xuất Excel + Xuất PDF (theo ĐÚNG bộ lọc + chế độ xem đang chọn: Danh sách lô XK / Báo cáo theo người nhận); Excel layout SOA/VAT (ExcelJS, logo + tiêu đề + thẻ KPI + bảng + tổng + chữ ký), PDF jsPDF landscape theo layout phiếu lương/SOA; lô xếp ETD sớm → trễ
 // A 3.11: SCY Report › Packing List theo ngày — mỗi booking chỉ liệt kê cont/seal của CHÍNH booking đó (đọc bookingConts của từng booking) và đúng ngày đóng hàng đã chọn; trước đây lấy mảng cont gộp cả lô (không có số booking) nên lô nhiều booking booking nào cũng hiện đủ cont
 // A 3.10: Cont/Seal — bước cuối "Đăng ký xuất tàu…" ngay trong app: popup xác nhận (tóm tắt + tích chọn cont + ô đồng ý) → Cloud Function eportRegister đọc lại eport, kiểm khớp rồi gửi đăng ký; eport hỏi thêm (tiếp tục / thông quan / điều khoản + Zalo) thì hiện lại cho người dùng đồng ý; ghi lịch sử lô + eportRegisterLog
 // A 3.09: Cont/Seal — nút "Đối chiếu eport" (1 nút trong app): Cloud Function eportCheck tự đăng nhập eport (secret EPORT_USER/EPORT_PASS), điền booking + cont đại diện + số phiếu XNB/EIR + MST + mã chi cục, đọc lưới cont → so với tab Cont/Seal (cont/seal, tờ khai, chi cục, MST, tàu/chuyến, cảng chuyển tải, POD, booking), Kiểm tra lại, Bỏ qua & tiếp tục (ghi lịch sử lô); KHÔNG tự bấm Đăng ký xuất tàu
