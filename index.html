@@ -592,7 +592,10 @@ function _rfRowsOf(r){
       if(!row||!row.recipient)return;
       const tt=_comKbThanhTien(row.amount,row.vol);
       const vnd=_comKbThucChi(tt,row.cur||'USD',row.method||'20pct',roe);
-      out.push({kind:kind,idx:idx,row:row,tt:tt,cur:row.cur||'USD',vnd:vnd,paid:row.apPaidStatus==='paid'});
+      const _cur=row.cur||'USD', _m=row.method||'20pct';
+      // A 3.18 (chỉ phục vụ file xuất): usd = số tiền USD; gross = VND trước khi trừ thuế 20%
+      const gross=_cur==='VND'?Math.round(tt):Math.round(tt*(_m==='20pct'?(parseFloat(roe)||26390):20000));
+      out.push({kind:kind,idx:idx,row:row,tt:tt,cur:_cur,vnd:vnd,paid:row.apPaidStatus==='paid',usd:_cur==='USD'?tt:null,gross:gross,tax:_m==='20pct'});
     });
   });
   return out;
@@ -1092,6 +1095,17 @@ function _rfExportData(){
     range:(S.from||S.to)?((S.from?fd(S.from):'…')+'  –  '+(S.to?fd(S.to):'…')):'Tất cả thời gian',today:fd(_rfLocalYmd()),
     isEmpty:S.view==='report'?!groups.length:!lots.length};
 }
+
+// A 3.18 — bảng xuất gọn: chỉ cột COM/KB theo lựa chọn, mỗi cột chỉ số tiền (USD + VND tương ứng), Vol dạng 9x40HC
+function _rfVolTxt(r){const v=(r.vol!=null&&r.vol!=='')?String(r.vol).trim():'', t=String(r.typeCont||'').trim().replace(/^[x×]\s*/i,''); return v&&t?(v+'x'+t):(v||t||'');}
+function _rfKinds(D){const k=D.S.kind; return k==='com'?['com']:(k==='kb'?['kb']:['com','kb']);}
+function _rfSumKind(L,kind){const o={usd:0,hasUsd:false,gross:0,net:0,n:0};L.rows.forEach(function(x){if(x.kind!==kind)return;o.n++;o.gross+=x.gross;o.net+=x.vnd;if(x.usd!=null){o.usd+=x.usd;o.hasUsd=true;}});return o;}
+function _rfTotals(D){
+  const o={com:{usd:0,gross:0,net:0},kb:{usd:0,gross:0,net:0},gross:0,net:0,usd:0};
+  D.lots.forEach(function(L){L.rows.forEach(function(x){const b=o[x.kind];b.gross+=x.gross;b.net+=x.vnd;if(x.usd!=null){b.usd+=x.usd;o.usd+=x.usd;}o.gross+=x.gross;o.net+=x.vnd;});});
+  return o;
+}
+function _rfUsdN(n){return (Math.round((n||0)*100)/100).toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:2});}
 function _rfRecLines(L,kind){
   return L.rows.filter(function(x){return x.kind===kind;}).map(function(x){return {name:x.row.recipient||'',vnd:x.vnd,paid:x.paid};});
 }
@@ -1173,7 +1187,17 @@ function _rfXlSheet(wb,logoId,cfg){
     const lc=ws.getCell(rIdx,1); lc.value=cfg.total.label; lc.alignment={horizontal:'left',vertical:'middle',indent:1}; lc.font={bold:true,size:11,color:{argb:'FFFFFFFF'}}; lc.fill=fill(C.primary);
     for(let cc=1;cc<=LC;cc++){const c=ws.getCell(rIdx,cc);c.fill=fill(C.primary);c.border=thinB();}
     Object.keys(cfg.total.vals).forEach(function(k){const c=ws.getCell(rIdx,+k+1);c.value=cfg.total.vals[k];c.numFmt=(cfg.cols[+k].fmt||'#,##0');c.font={bold:true,size:11,color:{argb:'FFFFFFFF'}};c.alignment={horizontal:'right',vertical:'middle'};});
-    rIdx+=2;
+    rIdx+=1;
+    if(cfg.summary&&cfg.summary.length){
+      cfg.summary.forEach(function(sm){
+        ws.getRow(rIdx).height=21; const sp=cfg.summary_span||span;
+        ws.mergeCells(rIdx,1,rIdx,sp); const l=ws.getCell(rIdx,1); l.value=sm.label; l.alignment={horizontal:'right',vertical:'middle',indent:1}; l.font={bold:true,size:10.5,color:{argb:sm.strong?'FFFFFFFF':C.secondary}};
+        for(let cc=1;cc<=sp;cc++){const c=ws.getCell(rIdx,cc);c.fill=fill(sm.strong?C.secondary:'FFEFF6FF');c.border=thinB();}
+        const v=ws.getCell(rIdx,sp+1); v.value=sm.value; v.numFmt='#,##0'; v.alignment={horizontal:'right',vertical:'middle'}; v.font={bold:true,size:11,color:{argb:sm.strong?'FFFFFFFF':(sm.color||C.secondary)}}; v.fill=fill(sm.strong?C.secondary:'FFEFF6FF'); v.border=thinB();
+        rIdx++;
+      });
+      rIdx+=1;
+    } else rIdx+=1;
   } else rIdx+=1;
   ws.mergeCells(rIdx,1,rIdx,Math.min(LC,4)); ws.getCell(rIdx,1).value='Báo cáo được tạo tự động từ CocoFlow ERP theo bộ lọc đang chọn. Số liệu quản trị — cần đối chiếu với thanh toán thực tế.'; ws.getCell(rIdx,1).font={italic:true,size:8,color:{argb:C.textGray}};
   const sg=Math.max(5,Math.floor(LC/2)); ws.mergeCells(rIdx,sg,rIdx,Math.min(LC,sg+1)); ws.getCell(rIdx,sg).value='Người lập'; ws.getCell(rIdx,sg).font={bold:true,size:8.5,color:{argb:C.textDark}}; ws.getCell(rIdx,sg).alignment={horizontal:'center'};
@@ -1204,29 +1228,43 @@ async function _rfExportExcel(){
     const stClr=function(st){return st==='missing'?{color:RED,bold:true}:(st==='filled'?{color:GRN,bold:true}:{color:'FF667085',bold:true});};
     const payClr=function(paid){return {color:paid?GRN:AMB,bold:true};};
     if(D.view==='list'){
-      const cols=[{h:'STT',w:6,al:'center'},{h:'JOB / BOOKING',w:21,wrap:true},{h:'MBL',w:17},{h:'ETD',w:13,al:'center'},{h:'CARRIER',w:14},{h:'SHIPPER',w:22,wrap:true},{h:'POD',w:15},{h:'VOL',w:11,al:'center'},
-        {h:'COM — NGƯỜI NHẬN / SỐ TIỀN (VND)',w:36,wrap:true},{h:'KB — NGƯỜI NHẬN / SỐ TIỀN (VND)',w:36,wrap:true},{h:'COM (VND)',w:14,al:'right',fmt:'#,##0'},{h:'KB (VND)',w:14,al:'right',fmt:'#,##0'},
-        {h:'TỔNG THỰC CHI (VND)',w:16,al:'right',fmt:'#,##0'},{h:'ĐÃ TT (VND)',w:14,al:'right',fmt:'#,##0'},{h:'CHƯA TT (VND)',w:14,al:'right',fmt:'#,##0'},{h:'TRẠNG THÁI',w:17,al:'center',wrap:true},{h:'NON-RF',w:9,al:'center'},{h:'KHÓA LÔ',w:9,al:'center'}];
-      const txtLines=function(L,kind){const a=_rfRecLines(L,kind);return a.length?a.map(function(x){return x.name+':  '+_rfN(x.vnd)+(x.paid?'  (Đã TT)':'  (Chưa TT)');}).join('\n'):'—';};
+      // A 3.18: bảng gọn — chỉ cột COM/KB theo lựa chọn (mỗi cột: số tiền USD + VND tương ứng), không lặp tên người nhận, Vol = 9x40HC
+      const KS=_rfKinds(D), KN={com:'COM',kb:'KB'}, TT=_rfTotals(D), hasRecip=!!D.S.recipient;
+      const cols=[{h:'STT',w:6,al:'center'},{h:'JOB / BOOKING',w:21,wrap:true},{h:'MBL',w:17},{h:'ETD',w:13,al:'center'},{h:'CARRIER',w:14},{h:'SHIPPER',w:22,wrap:true},{h:'POD',w:15},{h:'VOL',w:11,al:'center'}];
+      KS.forEach(function(k){cols.push({h:KN[k]+' (USD)',w:13,al:'right',fmt:'#,##0.00'});cols.push({h:KN[k]+' (VND)',w:16,al:'right',fmt:'#,##0'});});
+      cols.push({h:'THỰC CHI — SAU THUẾ (VND)',w:20,al:'right',fmt:'#,##0'},{h:'ĐÃ TT (VND)',w:14,al:'right',fmt:'#,##0'},{h:'CHƯA TT (VND)',w:14,al:'right',fmt:'#,##0'},{h:'TRẠNG THÁI',w:17,al:'center',wrap:true},{h:'NON-RF',w:9,al:'center'},{h:'KHÓA LÔ',w:9,al:'center'});
+      const nA=KS.length*2, cNet=8+nA, cPaid=cNet+1, cUnp=cNet+2, cSt=cNet+3;
       const rows=D.lots.map(function(L,i){
-        const r=L.r; let com=0,kb=0,paid=0,unp=0;
-        L.rows.forEach(function(x){if(x.kind==='com')com+=x.vnd;else kb+=x.vnd; if(x.paid)paid+=x.vnd;else unp+=x.vnd;});
-        return {v:[i+1,(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),r.mblNo||'',fd(r.etd),r.carrier||'',L.shipper||'',r.pod||'',(r.vol?String(r.vol):'')+(r.typeCont?'×'+r.typeCont:''),
-          txtLines(L,'com'),txtLines(L,'kb'),com,kb,com+kb,paid,unp,(_RF_ST_TXT[L.st]||''),(r.nonRf&&!_rfFilled(r))?'Có':'',r.locked?'Đã khóa':''],
-          st:{1:{color:'FF0F4C81',bold:true},15:stClr(L.st),14:{color:unp>0?AMB:'FF1A2E2A'}}};
+        const r=L.r; let paid=0,unp=0,net=0;
+        L.rows.forEach(function(x){net+=x.vnd; if(x.paid)paid+=x.vnd;else unp+=x.vnd;});
+        const v=[i+1,(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),r.mblNo||'',fd(r.etd),r.carrier||'',L.shipper||'',r.pod||'',_rfVolTxt(r)];
+        KS.forEach(function(k){const q=_rfSumKind(L,k); v.push(q.n&&q.hasUsd?Math.round(q.usd*100)/100:null); v.push(q.n?q.gross:null);});
+        v.push(net,paid,unp,(_RF_ST_TXT[L.st]||''),(r.nonRf&&!_rfFilled(r))?'Có':'',r.locked?'Đã khóa':'');
+        const st={1:{color:'FF0F4C81',bold:true}}; st[cSt]=stClr(L.st); st[cUnp]={color:unp>0?AMB:'FF1A2E2A'};
+        return {v:v,st:st};
       });
-      const tv={10:K.com,11:K.kb,12:K.total,13:K.total-K.unpaid,14:K.unpaid};
-      _rfXlSheet(wb,logoId,{name:'Danh sach lo XK',title:'BÁO CÁO REFUND DATA — COM / KB LÔ XK',sub:sub,rbTitle:'DANH SÁCH LÔ XK',
-        rbText:K.n+' lô · '+D.groups.length+' người nhận\nCOM = hoa hồng Sale line theo Carrier · KB = hoa hồng Booking Party/Shipper',filters:filtersTxt,kpis:kpis,cols:cols,rows:rows,
-        total:{label:'TỔNG CỘNG — '+K.n+' LÔ XK',labelSpan:10,vals:tv}});
-      // sheet 2: chi tiết từng khoản COM/KB
-      const c2=[{h:'STT',w:6,al:'center'},{h:'JOB / BOOKING',w:21,wrap:true},{h:'MBL',w:17},{h:'ETD',w:13,al:'center'},{h:'CARRIER',w:14},{h:'SHIPPER',w:24,wrap:true},{h:'LOẠI',w:8,al:'center'},{h:'NGƯỜI NHẬN',w:28,wrap:true},
-        {h:'THÀNH TIỀN',w:15,al:'right',fmt:'#,##0'},{h:'TIỀN TỆ',w:8,al:'center'},{h:'THỰC CHI (VND)',w:16,al:'right',fmt:'#,##0'},{h:'THANH TOÁN',w:16,al:'center'}];
+      const tv={}; KS.forEach(function(k,ki){tv[8+ki*2]=Math.round(TT[k].usd*100)/100; tv[9+ki*2]=TT[k].gross;});
+      tv[cNet]=TT.net; tv[cPaid]=TT.net-K.unpaid; tv[cUnp]=K.unpaid;
+      const kindTxt=KS.length===1?KN[KS[0]]:'COM + KB';
+      _rfXlSheet(wb,logoId,{name:'Danh sach lo XK',title:'BÁO CÁO REFUND DATA — '+(KS.length===1?KN[KS[0]]:'COM / KB')+' LÔ XK',sub:sub,rbTitle:'DANH SÁCH LÔ XK',
+        rbText:K.n+' lô · '+(hasRecip?('Người nhận: '+D.S.recipient):(D.groups.length+' người nhận'))+'\n'+kindTxt+' · USD và VND tương ứng · thực chi = sau khi trừ thuế 20% (nếu chọn 20%)',filters:filtersTxt,kpis:kpis,cols:cols,rows:rows,
+        total:{label:'TỔNG CỘNG — '+K.n+' LÔ XK',labelSpan:8,vals:tv},summary_span:cNet,
+        summary:[{label:'Tổng số tiền VND (trước thuế)',value:TT.gross},{label:'Số tiền sau khi trừ thuế 20% (theo lựa chọn từng khoản)',value:TT.net,color:AMB},{label:'SỐ TIỀN THỰC CHI',value:TT.net,strong:true}]});
+      // sheet 2: chi tiết từng khoản COM/KB (giữ cột Người nhận chỉ khi chưa lọc theo người nhận)
+      const c2=[{h:'STT',w:6,al:'center'},{h:'JOB / BOOKING',w:21,wrap:true},{h:'MBL',w:17},{h:'ETD',w:13,al:'center'},{h:'CARRIER',w:14},{h:'SHIPPER',w:24,wrap:true},{h:'VOL',w:11,al:'center'}];
+      if(KS.length>1)c2.push({h:'LOẠI',w:8,al:'center'});
+      if(!hasRecip)c2.push({h:'NGƯỜI NHẬN',w:28,wrap:true});
+      const iUsd=c2.length; c2.push({h:'USD',w:13,al:'right',fmt:'#,##0.00'},{h:'VND (TRƯỚC THUẾ)',w:18,al:'right',fmt:'#,##0'},{h:'THỰC CHI — SAU THUẾ (VND)',w:20,al:'right',fmt:'#,##0'},{h:'THANH TOÁN',w:16,al:'center'});
       const r2=[]; let n2=0;
       D.lots.forEach(function(L){L.rows.forEach(function(x){n2++;const r=L.r;
-        r2.push({v:[n2,(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),r.mblNo||'',fd(r.etd),r.carrier||'',L.shipper||'',x.kind==='com'?'COM':'KB',x.row.recipient||'',x.tt,x.cur,Math.round(x.vnd),_rfPayTxt(x)],st:{1:{color:'FF0F4C81',bold:true},11:payClr(x.paid)}});});});
-      if(r2.length)_rfXlSheet(wb,logoId,{name:'Chi tiet COM-KB',title:'CHI TIẾT TỪNG KHOẢN COM / KB',sub:sub,rbTitle:'CHI TIẾT KHOẢN COM / KB',rbText:r2.length+' khoản · theo cùng bộ lọc',
-        filters:filtersTxt,kpis:kpis,cols:c2,rows:r2,total:{label:'TỔNG THỰC CHI — '+r2.length+' KHOẢN',labelSpan:10,vals:{10:K.total}}});
+        const v=[n2,(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),r.mblNo||'',fd(r.etd),r.carrier||'',L.shipper||'',_rfVolTxt(r)];
+        if(KS.length>1)v.push(x.kind==='com'?'COM':'KB'); if(!hasRecip)v.push(x.row.recipient||'');
+        v.push(x.usd!=null?Math.round(x.usd*100)/100:null,x.gross,Math.round(x.vnd),_rfPayTxt(x));
+        const st={1:{color:'FF0F4C81',bold:true}}; st[v.length-1]=payClr(x.paid);
+        r2.push({v:v,st:st});});});
+      if(r2.length)_rfXlSheet(wb,logoId,{name:'Chi tiet COM-KB',title:'CHI TIẾT TỪNG KHOẢN '+(KS.length===1?KN[KS[0]]:'COM / KB'),sub:sub,rbTitle:'CHI TIẾT KHOẢN '+(KS.length===1?KN[KS[0]]:'COM / KB'),rbText:r2.length+' khoản · theo cùng bộ lọc',
+        filters:filtersTxt,kpis:kpis,cols:c2,rows:r2,total:{label:'TỔNG CỘNG — '+r2.length+' KHOẢN',labelSpan:iUsd,vals:(function(){const o={};o[iUsd]=Math.round(TT.usd*100)/100;o[iUsd+1]=TT.gross;o[iUsd+2]=TT.net;return o;})()},summary_span:iUsd+2,
+        summary:[{label:'Tổng số tiền VND (trước thuế)',value:TT.gross},{label:'Số tiền sau khi trừ thuế 20% (theo lựa chọn từng khoản)',value:TT.net,color:AMB},{label:'SỐ TIỀN THỰC CHI',value:TT.net,strong:true}]});
     }else{
       const cols=[{h:'STT',w:6,al:'center'},{h:'NGƯỜI NHẬN',w:30,wrap:true},{h:'ĐỐI TÁC CRM',w:26,wrap:true},{h:'SỐ LÔ',w:9,al:'center'},{h:'COM (VND)',w:16,al:'right',fmt:'#,##0'},{h:'KB (VND)',w:16,al:'right',fmt:'#,##0'},
         {h:'TỔNG THỰC CHI (VND)',w:19,al:'right',fmt:'#,##0'},{h:'ĐÃ THANH TOÁN (VND)',w:18,al:'right',fmt:'#,##0'},{h:'CHƯA THANH TOÁN (VND)',w:18,al:'right',fmt:'#,##0'}];
@@ -1270,7 +1308,7 @@ function _rfPdfBuild(D,logo){
   let tx=ML; if(logo){try{doc.addImage(logo,'PNG',ML,y-5.5,13,13,undefined,'FAST');tx=ML+17;}catch(e){}}
   setF('bold',15,NAVY); txt((co.name||'COCO SEA CO., LTD').toUpperCase(),tx,y);
   setF('normal',8.5,TEAL); txt('Keep Going . Keep Growing',tx,y+5);
-  setF('bold',17,NAVY); txt(D.view==='report'?'BÁO CÁO REFUND THEO NGƯỜI NHẬN':'BÁO CÁO REFUND DATA — COM / KB LÔ XK',PW-MR,y,{align:'right'});
+  setF('bold',17,NAVY); txt(D.view==='report'?'BÁO CÁO REFUND THEO NGƯỜI NHẬN':('BÁO CÁO REFUND DATA — '+(D.S.kind==='com'?'COM':(D.S.kind==='kb'?'KB':'COM / KB'))+' LÔ XK'),PW-MR,y,{align:'right'});
   setF('normal',8,GREY); txt((D.view==='report'?'Tổng hợp COM / KB theo người nhận':'Danh sách lô XK và khoản COM / KB')+'  •  Currency: VND',PW-MR,y+5,{align:'right'});
   const chipY=y+8,chipH=8.5; doc.setFont('Roboto','bold'); doc.setFontSize(8.3);
   const w1=Math.max(doc.getTextWidth(D.range),doc.getTextWidth('KỲ ETD'))+6,w2=Math.max(doc.getTextWidth(D.today),doc.getTextWidth('NGÀY LẬP'))+6;
@@ -1314,18 +1352,48 @@ function _rfPdfBuild(D,logo){
   const pay=function(paid){return paid?'Đã TT':'Chưa TT';};
   if(D.view==='list'){
     sec('Danh sách lô XK ('+K.n+' lô)');
-    const lines=function(L,kind){const a=_rfRecLines(L,kind);return a.length?a.map(function(x){return x.name+' — '+_rfN(x.vnd)+' ['+pay(x.paid)+']';}).join('\n'):'—';};
-    const body=D.lots.map(function(L,i){
-      const r=L.r,sum=L.rows.reduce(function(a,x){return a+x.vnd;},0),np=L.rows.filter(function(x){return x.paid;}).length;
-      return [(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),fd(r.etd),r.carrier||'—',L.shipper||'—',(r.pod||'—')+'\n'+((r.vol?r.vol:'')+' '+(r.typeCont||'')).trim(),
-        lines(L,'com'),lines(L,'kb'),L.rows.length?(_rfN(sum)+'\n'+np+'/'+L.rows.length+' đã TT'):'—',(_RF_ST_TXT[L.st]||'')+(r.locked?'\nĐã khóa':'')];
+    // A 3.18: bảng gọn — chỉ cột COM/KB theo lựa chọn; mỗi cột chỉ có số tiền (USD + VND tương ứng); Vol = 9x40HC
+    const KS=_rfKinds(D), KN={com:'COM',kb:'KB'}, TT=_rfTotals(D), hasRecip=!!D.S.recipient;
+    const hdr=['Job ID / Booking','ETD','Carrier','Shipper','POD / Vol'];
+    KS.forEach(function(k){hdr.push(KN[k]+' (USD)');hdr.push(KN[k]+' (VND)');});
+    hdr.push('Thực chi (sau thuế)','Trạng thái');
+    const nA=KS.length*2, cNet=5+nA, cSt=cNet+1;
+    const body=D.lots.map(function(L){
+      const r=L.r; let net=0; L.rows.forEach(function(x){net+=x.vnd;});
+      const row=[(r.jobNo||r.bookingNo||'—')+(r.jobNo&&r.bookingNo?'\n'+r.bookingNo:''),fd(r.etd),r.carrier||'—',L.shipper||'—',(r.pod||'—')+'\n'+(_rfVolTxt(r)||'')];
+      KS.forEach(function(k){
+        const rs=L.rows.filter(function(x){return x.kind===k;});
+        if(!rs.length){row.push('—','—');return;}
+        // chưa lọc người nhận mà lô có nhiều người nhận → thêm tên để không lẫn; đã lọc thì chỉ hiện số tiền
+        row.push(rs.map(function(x){return (hasRecip?'':(x.row.recipient||'')+': ')+(x.usd!=null?_rfUsdN(x.usd):'—');}).join('\n'));
+        row.push(rs.map(function(x){return _rfN(x.gross);}).join('\n'));
+      });
+      row.push(L.rows.length?_rfN(net):'—',(_RF_ST_TXT[L.st]||'')+(r.locked?'\nĐã khóa':''));
+      return row;
     });
-    body.push([{content:'TỔNG CỘNG — '+K.n+' LÔ XK   (COM '+_rfN(K.com)+'  •  KB '+_rfN(K.kb)+')',colSpan:7,styles:{halign:'left'}},{content:_rfN(K.total),styles:{halign:'right'}},{content:'Chưa TT: '+_rfN(K.unpaid),styles:{halign:'center'}}]);
+    const tot=[{content:'TỔNG CỘNG — '+K.n+' LÔ XK',colSpan:5,styles:{halign:'left'}}];
+    KS.forEach(function(k){tot.push({content:_rfUsdN(TT[k].usd),styles:{halign:'right'}});tot.push({content:_rfN(TT[k].gross),styles:{halign:'right'}});});
+    tot.push({content:_rfN(TT.net),styles:{halign:'right'}},{content:'Chưa TT: '+_rfN(K.unpaid),styles:{halign:'center'}});
+    body.push(tot);
     const last=body.length-1;
-    doc.autoTable({startY:y,margin:marg,rowPageBreak:'avoid',head:[['Job ID / Booking','ETD','Carrier','Shipper','POD / Vol','COM (VND)','KB (VND)','Tổng thực chi','Trạng thái']],body:body,theme:'grid',headStyles:head,styles:base,alternateRowStyles:{fillColor:LIGHTGRAY},
-      columnStyles:{0:{cellWidth:28,fontStyle:'bold',textColor:NAVY},1:{cellWidth:23,halign:'center'},2:{cellWidth:20},3:{cellWidth:'auto'},4:{cellWidth:23},5:{cellWidth:50},6:{cellWidth:48},7:{cellWidth:24,halign:'right',fontStyle:'bold'},8:{cellWidth:25,halign:'center'}},
-      didParseCell:function(h){ if(h.section==='body'&&h.row.index===last){Object.assign(h.cell.styles,foot);} else if(h.section==='body'&&h.column.index===8){const st=D.lots[h.row.index]&&D.lots[h.row.index].st; h.cell.styles.textColor=st==='missing'?RED:(st==='filled'?GREEN:GREY); h.cell.styles.fontStyle='bold';} }});
+    const cs={0:{cellWidth:28,fontStyle:'bold',textColor:NAVY},1:{cellWidth:22,halign:'center'},2:{cellWidth:20},3:{cellWidth:'auto'},4:{cellWidth:24}};
+    KS.forEach(function(k,ki){cs[5+ki*2]={cellWidth:hasRecip?24:34,halign:'right'};cs[6+ki*2]={cellWidth:28,halign:'right'};});
+    cs[cNet]={cellWidth:30,halign:'right',fontStyle:'bold'}; cs[cSt]={cellWidth:24,halign:'center'};
+    doc.autoTable({startY:y,margin:marg,rowPageBreak:'avoid',head:[hdr],body:body,theme:'grid',headStyles:head,styles:base,alternateRowStyles:{fillColor:LIGHTGRAY},columnStyles:cs,
+      didParseCell:function(h){ if(h.section==='body'&&h.row.index===last){Object.assign(h.cell.styles,foot);} else if(h.section==='body'&&h.column.index===cSt){const st=D.lots[h.row.index]&&D.lots[h.row.index].st; h.cell.styles.textColor=st==='missing'?RED:(st==='filled'?GREEN:GREY); h.cell.styles.fontStyle='bold';} }});
     y=doc.lastAutoTable.finalY+4;
+    // 3 dòng tổng kết: VND trước thuế → sau khi trừ thuế 20% → thực chi
+    need(26);
+    const sm=[['Tổng số tiền VND (trước thuế)',_rfN(TT.gross),false],['Số tiền sau khi trừ thuế 20% (theo lựa chọn từng khoản)',_rfN(TT.net),false],['SỐ TIỀN THỰC CHI',_rfN(TT.net),true]];
+    const bw=110, bx=PW-MR-bw;
+    sm.forEach(function(m,i){
+      const yy=y+i*7;
+      if(m[2]){doc.setFillColor(NAVY[0],NAVY[1],NAVY[2]);}else{doc.setFillColor(LIGHTBG[0],LIGHTBG[1],LIGHTBG[2]);}
+      doc.setDrawColor(BORDERC[0],BORDERC[1],BORDERC[2]); doc.setLineWidth(0.15); doc.roundedRect(bx,yy,bw,6.2,1.2,1.2,'FD');
+      setF(m[2]?'bold':'normal',8.4,m[2]?[255,255,255]:NAVY); txt(m[0],bx+3,yy+4.3);
+      setF('bold',9,m[2]?[255,255,255]:(i===1?AMBER:NAVY)); txt(m[1]+' VND',bx+bw-3,yy+4.3,{align:'right'});
+    });
+    y+=3*7+2;
   }else{
     sec('Tổng hợp theo người nhận ('+D.groups.length+')');
     const body=D.groups.map(function(G,i){return [String(i+1),G.name+(Object.keys(G.partners).filter(function(k){return k!==G.name;}).length?'\n'+Object.keys(G.partners).filter(function(k){return k!==G.name;}).join(', '):''),String(Object.keys(G.lots).length),_rfN(G.com),_rfN(G.kb),_rfN(G.com+G.kb),_rfN(G.paid),_rfN(G.unpaid)];});
@@ -2109,7 +2177,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.16';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.18';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -58533,6 +58601,142 @@ body.ui2 .u2c-box{background:rgba(143,184,255,.06);border-color:rgba(143,184,255
 body.ui2 .u2d-seg{background:rgba(143,184,255,.1);border-color:rgba(143,184,255,.2)}
 body.ui2 .u2d-seg button[aria-pressed=true]{background:#4D8DF0;color:#fff;box-shadow:0 4px 12px rgba(47,111,222,.45)}
 body.ui2 .u2d-today{border-color:rgba(143,184,255,.4);background:rgba(143,184,255,.12)}
+
+/* ═══ A 3.17 ═══ */
+/* la bàn nhỏ hơn ở các trang ngoài Dashboard */
+body.ui2 .u2rose>i{right:-46px;width:250px;height:250px;margin-top:-125px}
+/* ô tìm kiếm Shipment List rộng gấp đôi */
+body.ui2 #xuat-list-view .toolbar .search-wrap{flex:1 1 540px!important;max-width:540px;min-width:260px!important}
+
+/* TOPBAR — một họ chữ (Be Vietnam Pro) cho toàn thanh; tab dạng hình bình hành "vé tàu" */
+body.ui2 .topnav,body.ui2 .tn-brand-name,body.ui2 .tn-brand-tag,body.ui2 .sb-item,body.ui2 .tn-user-name,body.ui2 .tn-user-row #sbRole,body.ui2 .sb-badge{font-family:var(--ui2-disp)!important}
+body.ui2 .tn-brand-name{font-size:14px;font-weight:700;letter-spacing:.1em;line-height:1.15}
+body.ui2 .tn-brand-tag{font-size:8.5px;font-weight:600;letter-spacing:.24em;color:var(--ui2-gold);opacity:1;margin-top:3px}
+body.ui2 .topnav-menu{padding:4px 10px;gap:6px;background:none;border:0;box-shadow:none;border-radius:0;overflow:visible}
+body.ui2 .sb-item{position:relative;isolation:isolate;padding:10px 17px;gap:8px;border-radius:0;font-size:13px;font-weight:500;letter-spacing:.01em;color:#B9CBEE;background:none!important;box-shadow:none!important;transition:color .18s}
+body.ui2 .sb-item::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:10px;transform:skewX(-14deg);background:rgba(143,184,255,.05);border:1px solid rgba(143,184,255,.14);transition:background .18s,border-color .18s,box-shadow .18s,transform .18s}
+body.ui2 .sb-item .ti{font-size:15px;opacity:.9}
+body.ui2 .sb-item:hover{color:#fff}
+body.ui2 .sb-item:hover::before{background:rgba(143,184,255,.16);border-color:rgba(143,184,255,.4);transform:skewX(-14deg) translateY(-1px)}
+body.ui2 .sb-item.active{color:#0B1F4B;font-weight:700}
+body.ui2 .sb-item.active::before{background:linear-gradient(135deg,#FFD27A,#F5B53F 60%,#EBA52A);border-color:transparent;box-shadow:0 8px 20px rgba(245,181,63,.45),inset 0 1px 0 rgba(255,255,255,.5)}
+body.ui2 .sb-item.active .ti{opacity:1}
+body.ui2 #sb-home .ti-home::after{font-size:13px;margin-left:8px}
+body.ui2 .sb-badge{position:relative;top:-1px}
+@media (max-width:1379px) and (min-width:769px){
+  body.ui2 .sb-item:not(.active){padding:10px 13px}
+  body.ui2 .topnav-menu{gap:4px}
+}
+/* cụm bên phải: nút vuông bo + khối người dùng cùng ngôn ngữ */
+body.ui2 .tn-glass-btn,body.ui2 .ui2-ib,body.ui2 #sb-settings.ui2-gear{border-radius:13px}
+body.ui2 .tn-user-row{border-radius:16px;padding:4px 10px 4px 4px;gap:9px;border:1px solid rgba(143,184,255,.2)}
+body.ui2 .tn-user-row .ua{border-radius:12px;box-shadow:none!important;font-weight:700}
+body.ui2 .tn-user-name{font-size:12.5px;font-weight:600;letter-spacing:.01em}
+body.ui2 .topnav .btn.red{width:38px;height:38px;padding:0;border-radius:13px!important;background:rgba(255,90,69,.18)!important;border:1px solid rgba(255,90,69,.5)!important;color:#FF9B8A!important;display:inline-flex;align-items:center;justify-content:center;box-shadow:none}
+body.ui2 .topnav .btn.red:hover{background:#FF5A45!important;color:#fff!important}
+
+/* ═══ A 3.17 — ĐIỆN THOẠI (iOS / Android, ≤768px) ═══ */
+@media (max-width:768px){
+  body.ui2 .topnav{height:56px;gap:8px;padding:0 10px}
+  body.ui2 .tn-hamburger{display:flex;width:38px;height:38px;border-radius:13px;flex:none}
+  body.ui2 .tn-brand-name,body.ui2 .tn-brand-tag{display:none}
+  body.ui2 .sb-logo{flex:none}
+  body.ui2 .topnav>div:last-child{gap:6px!important;margin-left:auto}
+  body.ui2 .topnav .rt-wifi-icon{display:none}
+  body.ui2 .tn-glass-btn,body.ui2 .ui2-ib,body.ui2 #sb-settings.ui2-gear,body.ui2 .topnav .btn.red{width:36px;height:36px;border-radius:12px}
+  body.ui2 .tn-user-row{padding:3px;gap:0;border-radius:13px}
+  body.ui2 .tn-user-row>div:nth-child(2),body.ui2 .tn-user-row>i{display:none}
+  body.ui2 .tn-user-row .ua{width:30px;height:30px;border-radius:10px}
+  /* menu trượt: nền navy đặc, mỗi mục một hàng dễ bấm */
+  body.ui2 .topnav-menu{position:fixed;top:56px;left:0;bottom:0;width:82vw;max-width:320px;flex-direction:column;align-items:stretch;gap:8px;padding:16px 14px;background:linear-gradient(170deg,#0B1F4B,#0A1A42);border-right:1px solid rgba(143,184,255,.22);box-shadow:12px 0 32px rgba(0,0,0,.5);overflow-y:auto;overflow-x:hidden;transform:translateX(-102%);margin:0;border-radius:0}
+  body.ui2 .topnav-menu.open{transform:none}
+  body.ui2.mobile-nav-open::after{top:56px}
+  body.ui2 .topnav-menu .sb-item,body.ui2 .topnav-menu .sb-item:not(.active){width:100%;justify-content:flex-start;padding:14px 18px;font-size:15px!important;gap:12px}
+  body.ui2 .topnav-menu .sb-item .ti{font-size:18px!important}
+  body.ui2 .topnav-menu #sb-home::after{display:none}
+  body.ui2 #sb-home .ti-home::after{display:inline!important;font-size:15px;margin-left:12px}
+
+  /* Shipment List */
+  body.ui2 #u2ShipHead{padding:16px 14px 4px;gap:12px}
+  body.ui2 #u2ShipHead .t{flex:1 1 100%}
+  body.ui2 #u2ShipHead h1{font-size:28px}
+  body.ui2 #u2ShipHead .chips{flex:1 1 100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  body.ui2 #u2ShipHead .chip{max-width:none;height:auto;min-height:64px;flex-direction:column-reverse;align-items:flex-start;justify-content:center;gap:2px;padding:8px 12px;position:relative}
+  body.ui2 #u2ShipHead .chip i{position:absolute;top:10px;right:10px;width:8px;height:8px}
+  body.ui2 #u2ShipHead .chip span{flex:none;font-size:11px;line-height:1.25}
+  body.ui2 #u2ShipHead .chip b{font-size:24px}
+  body.ui2 #u2ShipHead .act{flex:1 1 100%;display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:8px}
+  body.ui2 #u2ShipHead .act button{padding:0 8px;font-size:12.5px;white-space:nowrap}
+  body.ui2 #u2ShipHead .act button.p{padding:0 8px;font-size:13px}
+  body.ui2 #xuat-list-view .toolbar{padding-left:14px!important;padding-right:14px!important}
+  body.ui2 #xuat-list-view .toolbar .search-wrap{flex:1 1 100%!important;max-width:none}
+
+  /* CRM */
+  body.ui2 #page-doi-tac>div:first-child{padding:16px 14px 0!important;flex-wrap:wrap;gap:12px}
+  body.ui2 #page-doi-tac>div:first-child>div:first-child>div:first-child{font-size:28px!important;gap:12px}
+  body.ui2 #page-doi-tac>div:first-child>div:first-child>div:last-child{margin-left:0;margin-top:6px}
+  body.ui2 #page-doi-tac>div:first-child>div:first-child>div:first-child>span{white-space:nowrap}
+  body.ui2 #page-doi-tac>div:first-child>div:first-child>div:first-child small{display:none}
+  body.ui2 #page-doi-tac .crm3-kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))!important;padding:14px 14px 0!important}
+  body.ui2 #page-doi-tac .crm3-kpi{padding:11px 12px;grid-template-columns:34px minmax(0,1fr);column-gap:10px}
+  body.ui2 #page-doi-tac .crm3-kpi .ic{width:34px;height:34px}
+  body.ui2 #page-doi-tac .crm3-kpi .val{font-size:22px}
+  body.ui2 #page-doi-tac .crm3-type-tabs{padding:14px 14px 38px!important}
+
+  /* Finance */
+  body.ui2 .fn-head{padding:16px 14px 0!important}
+  body.ui2 .fn-head-t{font-size:28px!important}
+  body.ui2 .fn-head-cur{display:none}
+  body.ui2 .fn-bar{padding:14px 14px 36px!important}
+  body.ui2 .fn-bar .fn-refresh{right:14px;top:-44px}
+  body.ui2 .cashbook-v3__summary{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  body.ui2 .cashbook-v3__summary>div{padding:12px 14px}
+  body.ui2 .cashbook-v3__summary-val{font-size:18px!important}
+  body.ui2 .cashbook-v3__toolbar .search-wrap{max-width:none;flex:1 1 100%}
+  body.ui2 .cashbook-v3__toolbar select,body.ui2 .cashbook-v3__toolbar input[type=date]{flex:1 1 44%!important;width:auto!important;min-width:0}
+
+  /* Dashboard */
+  body.ui2 .u2d-clock{width:100%;gap:14px;padding:12px 14px;border-radius:22px;margin-top:16px}
+  body.ui2 .u2d-clock .face{width:86px;height:86px}
+  body.ui2 .u2d-clock .top{flex-wrap:wrap;gap:6px}
+  body.ui2 .u2d-clock .tm b{font-size:34px}
+  body.ui2 .u2d-clock .tm b.s,body.ui2 .u2d-clock .tm i{font-size:26px}
+  body.ui2 .u2d-clock .dt{font-size:12px}
+}
+
+@media (max-width:768px){
+  body.ui2 #xuat-list-view .toolbar>div[style*="flex-shrink:0"]{flex:1 1 100%;flex-wrap:wrap;height:auto;padding:6px;border-radius:20px;justify-content:center;gap:6px}
+  body.ui2 #xuat-list-view .toolbar>div[style*="flex-shrink:0"] input[type=date]{flex:1 1 40%;min-width:0;width:auto}
+  body.ui2 .topnav-menu .sb-item::before{transform:none;border-radius:14px}
+  body.ui2 .topnav-menu .sb-item:hover::before{transform:none}
+  body.ui2 #page-doi-tac .crm3-table-card td:first-child{box-shadow:none;border-radius:0}
+}
+@media (max-width:380px){
+  body.ui2 .u2d-clock{gap:10px;padding:10px 12px}
+  body.ui2 .u2d-clock .face{width:64px;height:64px}
+  body.ui2 .u2d-clock .tm b{font-size:28px}
+  body.ui2 .u2d-clock .tm b.s,body.ui2 .u2d-clock .tm i{font-size:22px}
+  body.ui2 #xuat-list-view .toolbar>div[style*="flex-shrink:0"] input[type=date]{flex:1 1 100%;text-align:center}
+  body.ui2 #u2ShipHead .act{grid-template-columns:1fr 1fr}
+  body.ui2 #u2ShipHead .act button.p{grid-column:1/-1}
+  body.ui2 #u2ShipHead h1{font-size:25px}
+}
+/* màn hình vừa: tab không chọn chỉ hiện biểu tượng cho khỏi tràn */
+@media (max-width:1799px) and (min-width:769px){
+  body.ui2 .sb-item:not(.active){font-size:0!important;gap:0;padding:10px 13px}
+  body.ui2 .sb-item:not(.active) .ti{font-size:16px!important}
+  body.ui2 #sb-home:not(.active) .ti-home::after{display:none}
+  body.ui2 .topnav-menu{gap:4px}
+  body.ui2 .sb-item.active{padding:10px 15px}
+  body.ui2 .tn-brand-name{letter-spacing:.06em}
+}
+
+@media (min-width:1800px){
+  body.ui2 .sb-item{padding:10px 12px;gap:7px}
+  body.ui2 .topnav-menu{gap:3px;padding:4px 8px}
+}
+/* chữ "Dashboard" trên tab Home nằm trong ::after của biểu tượng → phải ép lại họ chữ, nếu không bị rơi về font serif */
+body.ui2 #sb-home .ti-home::after{font-family:var(--ui2-disp)!important;font-weight:inherit;letter-spacing:.01em;text-transform:none}
 
 </style>
 <script id="ui2-js">
