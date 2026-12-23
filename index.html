@@ -2177,7 +2177,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.26';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.27';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -4643,6 +4643,12 @@ async function saveBillStatus(){
     await fsSet(colName(ctx.tt),ctx.id,{billStatus:choice,billReleaseDate:releaseDate,updatedAt:Date.now()});
     toast('Đã cập nhật trạng thái Bill');
     closeOv('billStatusOv');
+    try{ // A 3.27: đồng bộ ngay danh sách (Shipment List) + nút Rls Bill ở tab Detail
+      const _rr=(cache[ctx.tt]||[]).find(function(x){return x._id===ctx.id;});
+      if(_rr){ _rr.billStatus=choice; _rr.billReleaseDate=releaseDate; }
+      renderLotTable(ctx.tt);
+      if(typeof detailId!=='undefined'&&detailId===ctx.id&&_rr)renderDetailPanel(_rr,ctx.tt);
+    }catch(_e){}
   }catch(e){toast('Lỗi: '+e.message,'error');}
   setLoading(false);
 }
@@ -5120,7 +5126,8 @@ var LOT_FILTER_DEFS={
   carrier:{label:'Carrier',icon:'ti-ship',type:'text',ph:'Nhập Carrier...',domId:'sfCarrier_'},
   pod:{label:'POD',icon:'ti-map-pin',type:'text',ph:'Nhập POD...',domId:'sfPod_'},
   cargo:{label:'Cargo',icon:'ti-box',type:'select',domId:'sfCargo_',opts:[['','Tất cả'],['Hàng khô','Hàng khô'],['Hàng lạnh','Hàng lạnh'],['LCL','LCL']]},
-  lock:{label:'Khóa / VST',icon:'ti-lock',type:'select',domId:'sfLock_',opts:[['','Tất cả'],['locked','Đã khóa'],['unlocked','Chưa khóa'],['vst_yes','Đã VST'],['vst_no','Chưa VST']]}
+  lock:{label:'Khóa / VST',icon:'ti-lock',type:'select',domId:'sfLock_',opts:[['','Tất cả'],['locked','Đã khóa'],['unlocked','Chưa khóa'],['vst_yes','Đã VST'],['vst_no','Chưa VST']]},
+  bill:{label:'Rls Telex',icon:'ti-file-text',type:'select',domId:'sfBill_',opts:[['','Tất cả'],['released','Đã rls Telex'],['notreleased','Chưa rls Telex'],['hold','Hold Bill']]}
 };
 window.LOT_FILTER_DEFS=LOT_FILTER_DEFS;
 window._lotActiveFilters=window._lotActiveFilters||{xuat:[],nhap:[]};
@@ -5235,6 +5242,7 @@ function resetAllFilters(tt){
   const sfl=g('sfLock_'+tt); if(sfl) sfl.value='';
   const spod=g('sfPod_'+tt); if(spod) spod.value='';
   const scg=g('sfCargo_'+tt); if(scg) scg.value='';
+  const sbl=g('sfBill_'+tt); if(sbl) sbl.value='';
   renderLotTable(tt);
   toast('Đã reset bộ lọc');
 }
@@ -5332,6 +5340,7 @@ function _filterLotRows(tt,S){ S=S||tt;
   const sfLock=g('sfLock_'+S)?.value||'';
   const sfPod=(g('sfPod_'+S)?.value||'').toLowerCase().trim();
   const sfCargo=g('sfCargo_'+S)?.value||'';
+  const sfBill=g('sfBill_'+S)?.value||'';
 
   // ── Filter tối ưu: short-circuit sớm, không dùng Object.values() cho search
   const sortDir=(sortState[S]||{dir:1}).dir;
@@ -5357,6 +5366,12 @@ function _filterLotRows(tt,S){ S=S||tt;
     if(sfCarrier&&!(r.carrier||'').toLowerCase().includes(sfCarrier))return false;
     if(sfPod&&!(r.pod||'').toLowerCase().includes(sfPod))return false;
     if(sfCargo&&r.cargoType!==sfCargo)return false;
+    if(sfBill){ // A 3.27: lọc trạng thái Bill — chỉ áp dụng cho lô XK
+      if(String(r.jobNo||'').toUpperCase().indexOf('XK')!==0)return false;
+      if(sfBill==='released'&&r.billStatus!=='released')return false;
+      if(sfBill==='notreleased'&&r.billStatus==='released')return false;
+      if(sfBill==='hold'&&r.billStatus!=='hold')return false;
+    }
     if(sfLock==='locked'&&!r.locked)return false;
     if(sfLock==='unlocked'&&r.locked)return false;
     if(sfLock==='vst_yes'&&!(_vstOn(r)&&r.vstConfirmed))return false;
@@ -6206,6 +6221,14 @@ function renderDetailPanel(r,tt){
           return`<span class="bdg ${allSent?'bdg-g':(sentN>0?'bdg-a':'bdg-r')}" style="font-weight:700">${sentN}/${keys.length} đã gửi</span>`;
         })()}
       </div>
+      ${(r.jobNo||'').toUpperCase().startsWith('XK')?(function(){
+        const _bst=_billStatusInfo(r);
+        return `<div class="detail-vst-toggle" id="detailBillBtn" style="cursor:pointer" onclick="openBillStatusPopup('${r._id}','${tt}')" title="Bấm để đổi trạng thái Bill (Hold Bill / Released Telex)">
+          <i class="ti ti-file-text" style="font-size:15px;color:var(--text-secondary)"></i>
+          <span>Rls Bill</span>
+          <span class="bdg" style="font-weight:700;background:${_bst.bg};color:${_bst.color}">${_bst.label}</span>
+        </div>`;
+      })():''}
       <div class="detail-vst-toggle" style="cursor:pointer" onclick="openChangeTypeShipmentPopup('${r._id}','${tt}')">
         <i class="ti ti-replace" style="font-size:15px;color:var(--text-secondary)"></i>
         <span>Type Shipment</span>
@@ -59624,7 +59647,7 @@ function syncDisabled(h){
   ['bulk','add','xl'].forEach(function(k){ var b=q('[data-u2s="'+k+'"]',h), o=origBtn(k); if(b)b.disabled=!!(o&&o.disabled); });
 }
 
-var XL_SVG='<svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><rect x="4" y="2" width="24" height="28" rx="5" fill="#1D8F5B"/><path d="M11.5 10.5l9 11M20.5 10.5l-9 11" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/></svg>';
+var XL_SVG='<svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M7 2h12l8 8v17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3z" fill="#1D8F5B"/><path d="M19 2l8 8h-5a3 3 0 0 1-3-3z" fill="#8FE0B7"/><rect x="8" y="13" width="14" height="11" rx="1.6" fill="#fff"/><rect x="8" y="13" width="14" height="4" rx="1.6" fill="#BFEBD5"/><path d="M8 17h14M8 20.5h14M13 13v11M17.5 13v11" stroke="#1D8F5B" stroke-width="1.2"/><circle cx="25" cy="25" r="6.3" fill="#F5B53F" stroke="#0B1F4B" stroke-width="1.4"/><path d="M25 21.9v5.9M22.5 25.3l2.5 2.6 2.5-2.6" stroke="#0B1F4B" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function ensureXl(){
   var lv=g('xuat-list-view'); if(!lv)return; var tb=q('.toolbar',lv); if(!tb||q('.u2-xl',tb))return;
   var b=document.createElement('button'); b.type='button'; b.className='u2-xl'; b.title='Xuất Excel'; b.setAttribute('aria-label','Xuất Excel'); b.innerHTML=XL_SVG;
