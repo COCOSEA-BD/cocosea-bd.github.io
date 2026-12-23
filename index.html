@@ -2177,7 +2177,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.23';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.24';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -4634,6 +4634,10 @@ async function saveBillStatus(){
   const ctx=window._billStatusCtx; if(!ctx)return;
   const choice=window._billStatusChoice||'hold';
   const releaseDate=choice==='released'?(g('billReleaseDate')?.value||''):'';
+  if(choice==='released'){
+    const _rb=(cache[ctx.tt]||[]).find(function(x){return x._id===ctx.id;})||{};
+    if(_rb.billStatus!=='released'&&_lotCoreAlert(_rb,'Chưa thể chuyển Bill sang Released','chuyển Bill sang Released Telex'))return;
+  }
   setLoading(true,'Đang lưu...');
   try{
     await fsSet(colName(ctx.tt),ctx.id,{billStatus:choice,billReleaseDate:releaseDate,updatedAt:Date.now()});
@@ -4705,6 +4709,13 @@ function _wsTodoDocItems(tt){
       tags.push({k:'doc',label:'Chưa gửi Ctừ',urgent:u,title:'Còn '+miss+' chứng từ chưa gửi'+d});
       if(u)urgent=true;
     }
+    if((r.jobNo||'').toUpperCase().startsWith('XK')&&r.billStatus!=='released'&&r.status!=='Cancel'&&r.status!=='Standby'&&r.status!=='Booking request'){
+      let u=false, d='';
+      if(r.etd){ const e=new Date(r.etd+'T00:00:00').getTime(); if(!isNaN(e)){ const days=Math.floor((now-e)/86400000); if(days>=1){u=true;d=' (tàu đã chạy '+days+' ngày)';} } }
+      const mm=_lotCoreMissing(r);
+      tags.push({k:'bill',label:'Chưa rls Bill',urgent:u,title:(r.billStatus==='hold'?'Hold Bill':'Chưa release Bill')+d+(mm.length?' — còn thiếu: '+mm.join(', '):'')});
+      if(u)urgent=true;
+    }
     if(r.loaiHang==='IM - Nhập khẩu'&&!r.thongQuan&&r.eta){
       const e=new Date(r.eta+'T00:00:00').getTime();
       if(!isNaN(e)&&(now-e)>=5*86400000){
@@ -4767,11 +4778,11 @@ function _wsTodoMoney(sums){
 
 function _wsTodoDocBody(tt,items){
   const st=window._wsTodoState; const f=st.doc||'all';
-  const cnt={vst:0,doc:0,tq:0};
+  const cnt={vst:0,doc:0,tq:0,bill:0};
   items.forEach(function(it){it.tags.forEach(function(t){cnt[t.k]++;});});
   const chip=function(k,l,n){return '<button type="button" class="ws-td-chip'+(f===k?' on':'')+'" onclick="_wsTodoFilter(\''+k+'\',\''+tt+'\')">'+l+' <b>'+n+'</b></button>';};
   let h='<div class="ws-td-chips">'+chip('all','Tất cả',items.length)
-    +(cnt.vst?chip('vst','VST',cnt.vst):'')+(cnt.doc?chip('doc','Ctừ',cnt.doc):'')+(cnt.tq?chip('tq','Thông quan',cnt.tq):'')+'</div>';
+    +(cnt.vst?chip('vst','VST',cnt.vst):'')+(cnt.doc?chip('doc','Ctừ',cnt.doc):'')+(cnt.bill?chip('bill','Bill rls',cnt.bill):'')+(cnt.tq?chip('tq','Thông quan',cnt.tq):'')+'</div>';
   const list=f==='all'?items:items.filter(function(it){return it.tags.some(function(t){return t.k===f;});});
   if(!list.length)return h+'<div class="ws-td-empty"><i class="ti ti-circle-check"></i> Không có việc cần xử lý</div>';
   return h+'<div class="ws-td-list">'+list.map(function(it){
@@ -9178,6 +9189,7 @@ async function saveDetailSvc(){
   const updatePayload={svcs:svcs,updatedAt:Date.now(),updatedBy:currentUser.email};
   // v4.86: tick/bỏ tick cột Finish ở tab Dịch vụ cũng có thể làm đủ/thiếu chứng từ theo dõi → cập nhật hoàn thành
   const _svcDonePatch=_docTrackDonePatch(r,svcs,r.docTrackKeys,r.docTrackEnabled);
+  if(_svcDonePatch.docDoneDate&&_lotCoreAlert(r,'Chưa thể hoàn thành chứng từ cuối','hoàn thành chứng từ cuối cùng (tick Finish)'))return;
   Object.assign(updatePayload,_svcDonePatch);
   // Xây dựng diff CHI TIẾT các thay đổi dịch vụ (bật/tắt, đổi giá, đổi NCC, xóa) để ghi rõ vào Lịch sử
   const svcDiffLines=[];
@@ -13150,7 +13162,7 @@ function _truckingTableRowHtml(row,i,bkList,polDefault){
     +'<td style="'+td+';min-width:110px">'+bkSel+'</td>'
     +'<td style="'+td+';min-width:120px"><select id="trk_wh_'+i+'" onchange="_truckingWhChange('+i+')" style="'+sel+'">'+_truckingWhOpts(row.wh||'')+'</select></td>'
     +'<td style="'+td+';min-width:110px">'+frSelect+'</td>'
-    +'<td style="'+td+';min-width:160px"><input type="text" id="trk_route_'+i+'" value="'+(row.route||defRoute).replace(/"/g,'&quot;')+'" placeholder="'+defRoute+'" style="'+inp+'"/></td>'
+    +'<td style="'+td+';min-width:160px"><input type="text" id="trk_route_'+i+'" value="'+(row.route||(function(){try{return _whRouteFor(row.wh,detailTt);}catch(e){return '';}})()||defRoute).replace(/"/g,'&quot;')+'" placeholder="'+defRoute+'" style="'+inp+'"/></td>'
     +'<td style="'+td+';min-width:120px"><select id="trk_ncc_'+i+'" style="'+sel+'">'+nccOpts+'</select></td>'
     +'<td style="'+td+'"><input type="date" id="trk_date_'+i+'" value="'+(row.date||'')+'" style="'+inp+'"/></td>'
     +'<td style="'+td+'"><div style="display:flex;align-items:center;gap:3px"><input type="text" id="trk_cont_'+i+'" value="'+(row.contNo||'').replace(/"/g,'&quot;')+'" placeholder="ABCU1234567" oninput="validateContNo(this)" onblur="validateContNoBlur(this)" style="'+inp+';flex:1;min-width:0"/><span class="contChk" style="font-size:13px;flex-shrink:0;width:14px"></span></div></td>'
@@ -13172,6 +13184,8 @@ function _truckingWhChange(idx){
   const wh=whs.find(function(w){return w.name===sel.value;});
   // store location for email use
   if(sel.dataset)sel.dataset.loc=(wh&&wh.location)||'';
+  // A 3.24: route tự lấy từ tỉnh trong địa chỉ kho (xuất: tỉnh → HCM; nhập: HCM → tỉnh). Không có địa chỉ → giữ nguyên route hiện tại.
+  try{ const rt=_whRouteFor(wh,detailTt), inp=g('trk_route_'+idx); if(rt&&inp)inp.value=rt; }catch(e){}
 }
 window._truckingWhChange=_truckingWhChange;
 
@@ -29765,6 +29779,29 @@ body.xuat-tabmode:not(.xuat-lotmode) .ws-side{max-height:calc(100vh - 130px);ove
 .vt2-tabs{display:flex;gap:4px;padding:10px 14px 0}
 .vt2-tab{border:none;background:transparent;padding:9px 14px;font-size:12.5px;font-weight:700;color:var(--text-tertiary);cursor:pointer;border-bottom:2.5px solid transparent;display:flex;align-items:center;gap:6px;font-family:inherit;transition:color .15s}
 .vt2-tab.active{color:#103A6F;border-bottom-color:#103A6F}
+.vt-sc-seg{display:inline-flex;border:1px solid var(--border-light);border-radius:8px;overflow:hidden}
+.vt-sc-seg button{border:0;background:var(--bg-primary);padding:5px 10px;font-size:11.5px;font-weight:600;color:var(--text-secondary);cursor:pointer;display:inline-flex;align-items:center;gap:4px;font-family:inherit}
+.vt-sc-seg button.on{background:#103A6F;color:#fff}
+.vt-cal-nav{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.vt-cal-title{flex:1;text-align:center;font-weight:800;font-size:14px;color:var(--text-primary)}
+.vt-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.vt-cal-dow{font-size:10.5px;font-weight:700;color:var(--text-tertiary);text-align:center;padding:4px 0;text-transform:uppercase}
+.vt-cal-dow.we{color:#DC2626}
+.vt-cal-cell{min-height:76px;border:1px solid var(--border-light);border-radius:9px;padding:4px 5px;cursor:pointer;background:var(--bg-primary);overflow:hidden;transition:background .12s}
+.vt-cal-cell.off{border:0;background:transparent;cursor:default}
+.vt-cal-cell:not(.off):hover{background:var(--bg-secondary)}
+.vt-cal-cell.today{border-color:#103A6F;box-shadow:inset 0 0 0 1px #103A6F}
+.vt-cal-cell.sel{background:#ECF4FC}
+.vt-cal-d{font-size:11px;font-weight:700;color:var(--text-secondary);display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}
+.vt-cal-n{background:#103A6F;color:#fff;border-radius:99px;font-size:9.5px;padding:0 6px;font-weight:700}
+.vt-cal-chip{font-size:10px;font-weight:600;border-left:3px solid #103A6F;background:rgba(16,58,111,.07);border-radius:3px;padding:1px 4px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-primary)}
+.vt-cal-more{font-size:9.5px;color:var(--text-tertiary);font-weight:600}
+.vt-cal-detail{margin-top:10px;border:1px solid var(--border-light);border-radius:10px;padding:8px 10px}
+.vt-cal-dh{font-size:12px;font-weight:800;color:#103A6F;margin-bottom:6px}
+.vt-cal-row{display:flex;align-items:center;gap:8px;padding:6px 4px;border-top:1px solid var(--border-light);cursor:pointer;font-size:12px}
+.vt-cal-row:first-of-type{border-top:0}
+.vt-cal-row:hover{background:var(--bg-secondary)}
+.vt-cal-dot{width:9px;height:9px;border-radius:50%;flex:none}
 .vt2-tab:hover:not(.active){color:var(--text-secondary)}
 
 /* Vessel list rows (trái) */
@@ -30845,6 +30882,7 @@ body.xuat-lotmode #xuat-list-view{display:none!important;}
 .ws-td-tag.vst{background:rgba(220,53,69,.1);color:#b02a37}
 .ws-td-tag.doc{background:rgba(217,119,6,.12);color:#92400E}
 .ws-td-tag.tq{background:rgba(234,88,12,.12);color:#9A3412}
+.ws-td-tag.bill{background:rgba(124,58,237,.12);color:#5B21B6}
 .ws-td-tag.unp{background:rgba(220,53,69,.1);color:#b02a37}
 .ws-td-tag.cfm{background:rgba(37,99,235,.1);color:#2563eb}
 .ws-td-tag.dn{background:rgba(29,78,216,.1);color:#1d4ed8}
@@ -36431,10 +36469,45 @@ function _stgSearch(q){
 window._stgSearch=_stgSearch;
 
 // ─────────── SETTINGS: Kho đóng hàng ───────────
+// A 3.24: tách tên tỉnh/thành từ địa chỉ kho → tự điền route Trucking (xuất: tỉnh → Hồ Chí Minh; nhập: ngược lại)
+function _whNorm(x){return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/gi,'d').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();}
+const _WH_PROVS=['Hồ Chí Minh','Hà Nội','Hải Phòng','Đà Nẵng','Cần Thơ','Huế','An Giang','Bắc Ninh','Cà Mau','Cao Bằng','Đắk Lắk','Điện Biên','Đồng Nai','Đồng Tháp','Gia Lai','Hà Tĩnh','Hưng Yên','Khánh Hòa','Lai Châu','Lâm Đồng','Lạng Sơn','Lào Cai','Nghệ An','Ninh Bình','Phú Thọ','Quảng Ngãi','Quảng Ninh','Quảng Trị','Sơn La','Tây Ninh','Thái Nguyên','Thanh Hóa','Tuyên Quang','Vĩnh Long','Bến Tre','Trà Vinh','Tiền Giang','Long An','Bình Dương','Bà Rịa - Vũng Tàu','Bình Phước','Bình Thuận','Ninh Thuận','Sóc Trăng','Hậu Giang','Kiên Giang','Bạc Liêu','Bắc Giang','Bắc Kạn','Hà Giang','Hà Nam','Hải Dương','Hòa Bình','Kon Tum','Nam Định','Phú Yên','Quảng Bình','Quảng Nam','Thái Bình','Thừa Thiên Huế','Vĩnh Phúc','Yên Bái','Bình Định','Đắk Nông'];
+function _whProvinceFromAddress(addr){
+  const raw=String(addr||'').trim(); if(!raw)return '';
+  const hcmRe=/(^| )(tp ?hcm|hcm|ho chi minh|sai gon|tphcm)( |$)/;
+  const segs=raw.split(/[,;\n]/).map(function(x){return x.trim();}).filter(Boolean);
+  function canon(seg){
+    const n=' '+_whNorm(seg)+' ';
+    if(hcmRe.test(n.trim()))return 'Hồ Chí Minh';
+    let best='',bl=0;
+    _WH_PROVS.forEach(function(p){ const pn=' '+_whNorm(p)+' '; if(n.indexOf(pn)>=0&&pn.length>bl){best=p;bl=pn.length;} });
+    return best==='Thừa Thiên Huế'?'Huế':best;
+  }
+  const countryRe=/^(viet ?nam|vietnam|vn)$/;
+  for(let i=segs.length-1;i>=0;i--){
+    const sn=_whNorm(segs[i]); if(!sn||countryRe.test(sn)||/^\d+$/.test(sn))continue;
+    const c=canon(segs[i]); if(c)return c;
+    // đoạn cuối không khớp danh sách → chỉ dùng nếu dạng "Tỉnh X"/"Thành phố X"
+    const m=segs[i].match(/^(?:tỉnh|thành phố|tp\.?|t\.)\s*(.+)$/i); if(m)return m[1].trim();
+    break;
+  }
+  // địa chỉ không có dấu phẩy: quét toàn chuỗi, lấy tên tỉnh xuất hiện SAU CÙNG
+  const n=' '+_whNorm(raw)+' '; let best='',pos=-1;
+  _WH_PROVS.concat(['TPHCM']).forEach(function(p){ const pn=p==='TPHCM'?' hcm ':' '+_whNorm(p)+' '; const k=n.lastIndexOf(pn); if(k>pos){pos=k;best=p==='TPHCM'?'Hồ Chí Minh':p;} });
+  return best==='Thừa Thiên Huế'?'Huế':best;
+}
+function _whRouteFor(wh,tt){
+  const w=typeof wh==='string'?((window._warehouses||[]).find(function(x){return x.name===wh;})||{}):(wh||{});
+  const prov=_whProvinceFromAddress(w.address||''); if(!prov)return '';
+  return (tt==='nhap')?('từ Hồ Chí Minh đến '+prov):('từ '+prov+' đến Hồ Chí Minh');
+}
+window._whRouteFor=_whRouteFor; window._whProvinceFromAddress=_whProvinceFromAddress;
+
 function warehouseRowHtml(w,i){
   w=w||{};
-  return '<div data-wh-row style="display:grid;grid-template-columns:1.3fr 1.6fr 1.3fr 32px;gap:8px;margin-bottom:6px;align-items:start">'
+  return '<div data-wh-row style="display:grid;grid-template-columns:1.1fr 1.7fr 1.4fr 1.1fr 32px;gap:8px;margin-bottom:6px;align-items:start">'
     +'<input type="text" value="'+(w.name||'').replace(/"/g,'&quot;')+'" placeholder="Tên kho" data-wh-name style="font-size:12px;box-sizing:border-box"/>'
+    +'<input type="text" value="'+(w.address||'').replace(/"/g,'&quot;')+'" placeholder="Địa chỉ (có tên tỉnh, VD: ..., Vĩnh Long)" data-wh-addr style="font-size:12px;box-sizing:border-box"/>'
     +'<input type="text" value="'+(w.location||'').replace(/"/g,'&quot;')+'" placeholder="Định vị (địa chỉ / Google Maps)" data-wh-loc style="font-size:12px;box-sizing:border-box"/>'
     +'<input type="text" value="'+(w.contact||'').replace(/"/g,'&quot;')+'" placeholder="Người liên hệ - SĐT" data-wh-contact style="font-size:12px;box-sizing:border-box"/>'
     +'<button class="rac red" onclick="delWarehouseRow(this)" title="Xóa" style="font-size:13px"><i class="ti ti-trash"></i></button>'
@@ -36473,10 +36546,11 @@ async function saveWarehouses(){
   const list=Array.from(box.querySelectorAll('[data-wh-row]')).map(function(row){
     return {
       name:(row.querySelector('[data-wh-name]')||{}).value||'',
+      address:(row.querySelector('[data-wh-addr]')||{}).value||'',
       location:(row.querySelector('[data-wh-loc]')||{}).value||'',
       contact:(row.querySelector('[data-wh-contact]')||{}).value||''
     };
-  }).filter(function(w){return w.name||w.location||w.contact;});
+  }).filter(function(w){return w.name||w.address||w.location||w.contact;});
   setLoading(true,'Đang lưu...');
   try{ await db.collection('_config').doc('warehouses').set({list:list},{merge:false}); window._warehouses=list; toast('Đã lưu kho đóng hàng'); }
   catch(e){ toast('Lỗi: '+e.message,'error'); }
@@ -36492,7 +36566,7 @@ function _warehouseSettingsHtml(){
       +'<i class="ti ti-chevron-'+(open?'down':'right')+'" id="stg_icon_warehouse" style="font-size:13px;color:var(--text-tertiary)"></i>'
     +'</div>'
     +'<div id="stg_body_warehouse" style="display:'+(open?'block':'none')+';padding:0 1.1rem 1rem">'
-      +'<div style="display:grid;grid-template-columns:1.3fr 1.6fr 1.3fr 32px;gap:8px;margin-bottom:6px;font-size:10px;font-weight:600;color:var(--text-secondary);text-transform:uppercase"><div>Tên kho</div><div>Định vị</div><div>Người liên hệ</div><div></div></div>'
+      +'<div style="display:grid;grid-template-columns:1.1fr 1.7fr 1.4fr 1.1fr 32px;gap:8px;margin-bottom:6px;font-size:10px;font-weight:600;color:var(--text-secondary);text-transform:uppercase"><div>Tên kho</div><div>Địa chỉ (lấy tỉnh làm route)</div><div>Định vị</div><div>Người liên hệ</div><div></div></div>'
       +'<div id="warehouseRows"></div>'
       +'<div style="margin-top:.75rem;display:flex;gap:8px">'
         +'<button class="btn sm" onclick="addWarehouseRow()"><i class="ti ti-plus"></i> Thêm kho</button>'
@@ -37443,6 +37517,24 @@ window.saveVstConfirm=saveVstConfirm;
 // Data model trên mỗi lô: r.docTrackEnabled (bool), r.docTrackKeys (mảng key SVCS được theo dõi).
 // "Đã gửi" của 1 chứng từ = trực tiếp r.svcs[key].finish — TÁI DÙNG chính field finish của tab Dịch vụ
 // (không tạo field riêng) để tick ở đâu cũng đồng bộ tuyệt đối với ô Finish bên tab Dịch vụ.
+// A 3.24: điều kiện để hoàn thành Ctừ cuối / chuyển Bill sang Released: đủ số cont, số MBL và Cnee
+function _lotCoreMissing(r){
+  r=r||{}; const miss=[];
+  let exp=0; (r.bookings||[]).forEach(function(b){exp+=parseInt(b&&b.vol)||1;});
+  if(!exp)exp=parseInt(r.vol)||1;
+  let n=0; try{ const seen={}; _emailContList(r).forEach(function(c){const k=String(c.no||'').trim().toUpperCase(); if(k&&!seen[k]){seen[k]=1;n++;}}); }catch(e){}
+  if(n<exp)miss.push('Số cont ('+n+'/'+exp+' cont)');
+  if(!String(r.mblNo||'').trim())miss.push('Số MBL');
+  if(!String(r.cnee||r.consignee||'').trim())miss.push('Cnee');
+  return miss;
+}
+window._lotCoreMissing=_lotCoreMissing;
+function _lotCoreAlert(r,title,action){
+  const mm=_lotCoreMissing(r);
+  if(!mm.length)return false;
+  _showBlockingAlert(title,'Lô '+(r.jobNo||r.bookingNo||'')+' chưa thể '+action+' vì còn thiếu:<br>• '+mm.join('<br>• ')+'<br><br>Vui lòng bổ sung đủ số cont, số MBL và Cnee rồi thực hiện lại.');
+  return true;
+}
 function _docTrackSentKeys(r){
   return (r.docTrackKeys||[]).filter(function(k){return r.svcs&&r.svcs[k]&&r.svcs[k].finish;});
 }
@@ -37562,6 +37654,14 @@ async function toggleDocSent(id, tt, key, checked){
     const r=cache[tt].find(x=>x._id===id)||{};
     const svcs=Object.assign({},r.svcs||{});
     const prev=svcs[key]||{};
+    if(checked){
+      const _ks=r.docTrackKeys||[];
+      const _wouldDone=!!r.docTrackEnabled&&_ks.length>0&&_ks.every(function(k){return k===key||(svcs[k]&&svcs[k].finish);});
+      if(_wouldDone&&_lotCoreAlert(r,'Chưa thể hoàn thành chứng từ cuối','hoàn thành chứng từ cuối cùng')){
+        if(g('docTrackOv')&&g('docTrackOv').classList.contains('open'))openDocTrackPopup(id,tt);
+        return;
+      }
+    }
     // Khi đánh dấu đã gửi mà dịch vụ chưa "on" (chưa từng bật ở tab Dịch vụ) → tự bật luôn cho nhất quán
     svcs[key]=Object.assign({},prev,{on:checked?true:prev.on, finish:checked});
     const _donePatch=_docTrackDonePatch(r,svcs,r.docTrackKeys,r.docTrackEnabled);
@@ -50357,11 +50457,38 @@ function _carrierList(){
 }
 
 // Lưu 1 field của voyage và đồng bộ sang các lô hàng tương ứng
+// A 3.24: khi cập nhật thông tin tàu (Vessel tool) → cập nhật luôn thông tin tàu trong các Booking request dùng chuyến đó
+async function _syncBkReqFromVessel(vesId,oldV,patch){
+  try{
+    const keys=['vessel','voy','etd','pol'];
+    const upd={}; keys.forEach(function(k){ if(patch&&patch[k]!==undefined&&String(patch[k]||'')!==String((oldV&&oldV[k])||''))upd[k]=patch[k]||''; });
+    if(!Object.keys(upd).length)return 0;
+    const ov=oldV||{};
+    const list=(cache.bkreq||[]).filter(function(q){
+      if(q.vesselId)return q.vesselId===vesId;
+      return (q.vessel||'')===(ov.vessel||'')&&(q.voy||'')===(ov.voy||'');
+    });
+    if(!list.length)return 0;
+    const payload=Object.assign({vesselId:vesId,updatedAt:Date.now(),updatedBy:(currentUser&&currentUser.email)||''},upd);
+    for(let i=0;i<list.length;i+=400){
+      const bt=db.batch();
+      list.slice(i,i+400).forEach(function(q){bt.set(db.collection('booking_requests').doc(q._id),payload,{merge:true});});
+      await bt.commit();
+    }
+    list.forEach(function(q){Object.assign(q,payload);});
+    toast('Đã cập nhật thông tin tàu cho '+list.length+' booking request');
+    return list.length;
+  }catch(e){ console.warn('sync bkreq',e); toast('Không cập nhật được booking request: '+e.message,'error'); return 0; }
+}
+window._syncBkReqFromVessel=_syncBkReqFromVessel;
+
 async function saveVesselVoyField(vesId, field, value, vesName, voy, inputEl){
   if(inputEl) inputEl.style.borderColor='var(--border-light)';
   try{
     // 1. Update vessel record
+    const _oldVes=(cache.vessels||[]).find(function(x){return x._id===vesId;})||null;
     await db.collection('vessels').doc(vesId).update({[field]:value, updatedAt:Date.now()});
+    if(_oldVes&&['vessel','voy','etd','pol'].indexOf(field)>=0){ const _pp={}; _pp[field]=value; _syncBkReqFromVessel(vesId,_oldVes,_pp); }
 
     // 2. Nếu thay đổi ETD → sync sang tất cả lô hàng có vessel + voy trùng khớp
     if(field==='etd' && vesName && voy){
@@ -51441,6 +51568,8 @@ function renderVesselTool(){
         +'<span class="vt2-status '+st+'" style="flex-shrink:0">'+VT_STATUS_LABEL[st]+'</span>'
       +'</div>';
     }).join('')+'</div>';
+  } else if(window._vtLeftTab==='service'){
+    vesselListHtml=_vtRenderServiceHtml(vessels,todayIso);
   } else if(window._vtLeftTab==='schedule'){
     vesselListHtml=_vtRenderScheduleHtml(vessels);
   } else {
@@ -51531,6 +51660,7 @@ function renderVesselTool(){
       +'<div class="vt2-panel">'
         +'<div class="vt2-tabs">'
           +'<button class="vt2-tab'+(window._vtLeftTab==='list'?' active':'')+'" onclick="window._vtLeftTab=\'list\';renderVesselTool()"><i class="ti ti-list"></i> Danh sách Vessel</button>'
+          +'<button class="vt2-tab'+(window._vtLeftTab==='service'?' active':'')+'" onclick="window._vtLeftTab=\'service\';renderVesselTool()"><i class="ti ti-route"></i> Service</button>'
           +'<button class="vt2-tab'+(window._vtLeftTab==='timeline'?' active':'')+'" onclick="window._vtLeftTab=\'timeline\';renderVesselTool()"><i class="ti ti-timeline"></i> Timeline ETD</button>'
           +'<button class="vt2-tab'+(window._vtLeftTab==='schedule'?' active':'')+'" onclick="window._vtLeftTab=\'schedule\';renderVesselTool()"><i class="ti ti-calendar"></i> Lịch tàu</button>'
         +'</div>'
@@ -51541,6 +51671,93 @@ function renderVesselTool(){
   +'</div>';
 }
 window.renderVesselTool=renderVesselTool;
+
+// A 3.24: tab "Service" — nhóm các chuyến tàu cùng service
+function _vtRenderServiceHtml(vessels,todayIso){
+  const fmt=function(iso){ if(!iso)return '—'; const d=new Date(iso+'T00:00:00'); if(isNaN(d.getTime()))return '—'; return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0')+'/'+d.getFullYear(); };
+  if(!window._vtSvcClosed)window._vtSvcClosed={};
+  const groups={}, order=[];
+  vessels.forEach(function(v){
+    const k=String(v.service||'').trim()||'';
+    if(!groups[k]){groups[k]=[];order.push(k);}
+    groups[k].push(v);
+  });
+  order.sort(function(a,b){ if(!a)return 1; if(!b)return -1; return a.localeCompare(b); });
+  return order.map(function(k){
+    const list=groups[k].slice().sort(function(a,b){return (a.etd||'')>(b.etd||'')?1:-1;});
+    const label=k||'Chưa có service';
+    const keyEsc=k.replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
+    const closed=!!window._vtSvcClosed[k];
+    const cars=[]; list.forEach(function(v){(v.carriers||[]).forEach(function(c){if(c&&cars.indexOf(c)<0)cars.push(c);});});
+    const vesN=[]; list.forEach(function(v){const n=(v.vessel||'').toUpperCase(); if(n&&vesN.indexOf(n)<0)vesN.push(n);});
+    const body=closed?'':('<table class="vt2-voytable"><thead><tr><th>Vessel</th><th>Voyage</th><th>Carrier</th><th>ETD</th><th>POL → POD</th><th>Status</th></tr></thead><tbody>'
+      +list.map(function(v){
+        const st=_vtVoyageStatus(v,todayIso), sel=window._vtSelectedVoyId===v._id, pod=((v.pods||[])[0]||{}).pod||'—';
+        return '<tr class="'+(sel?'selected':'')+'" onclick="_vtSelectVoyage(\''+v._id+'\')">'
+          +'<td style="font-weight:700">'+_bkE(v.vessel||'—')+'</td>'
+          +'<td style="font-weight:800;color:#103A6F">'+_bkE(v.voy||'—')+'</td>'
+          +'<td>'+_bkE((v.carriers||[]).join(', ')||'—')+'</td>'
+          +'<td>'+fmt(v.etd)+'</td>'
+          +'<td style="white-space:nowrap">'+_bkE(v.pol||'—')+' → '+_bkE(pod)+'</td>'
+          +'<td><span class="vt2-status '+st+'">'+VT_STATUS_LABEL[st]+'</span></td></tr>';
+      }).join('')+'</tbody></table>');
+    return '<div class="vt2-vrow">'
+      +'<div class="vt2-vrow-hd'+(closed?'':' open')+'" onclick="window._vtSvcClosed[\''+keyEsc+'\']=!window._vtSvcClosed[\''+keyEsc+'\'];renderVesselTool()">'
+        +'<span class="vt2-vrow-ic"><i class="ti ti-route"></i></span>'
+        +'<div style="flex:1;min-width:0"><div class="vt2-vrow-name">'+_bkE(label)+(cars.length?'<span class="vt2-chip">'+_bkE(cars.slice(0,3).join(' / '))+'</span>':'')+'</div>'
+        +'<div class="vt2-vrow-meta">'+list.length+' chuyến • '+vesN.length+' tàu</div></div>'
+        +'<i class="ti ti-chevron-down vt2-vrow-chevron" style="margin-left:6px"></i>'
+      +'</div>'+body+'</div>';
+  }).join('');
+}
+window._vtRenderServiceHtml=_vtRenderServiceHtml;
+
+// A 3.24: Lịch tàu dạng Lịch (tháng) — mỗi ô = 1 ngày ETD, chip = chuyến tàu
+function _vtSchedCalHtml(svs,today,cColor){
+  const MN=['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6','Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12'];
+  if(!window._vsCalMonth){ const nx=svs.find(function(v){return (v.etd||'')>=today;})||svs[0]; window._vsCalMonth=((nx&&nx.etd)||today).slice(0,7); }
+  const ym=window._vsCalMonth, Y=+ym.slice(0,4), M=+ym.slice(5,7)-1;
+  const byDay={}; svs.forEach(function(v){ if(v.etd){ (byDay[v.etd.slice(0,10)]=byDay[v.etd.slice(0,10)]||[]).push(v); } });
+  const first=new Date(Y,M,1), lead=(first.getDay()+6)%7, days=new Date(Y,M+1,0).getDate();
+  const pad=function(n){return String(n).padStart(2,'0');};
+  let cells='';
+  for(let i=0;i<lead;i++)cells+='<div class="vt-cal-cell off"></div>';
+  for(let d=1;d<=days;d++){
+    const iso=Y+'-'+pad(M+1)+'-'+pad(d), list=byDay[iso]||[];
+    const isToday=iso===today, sel=window._vsCalDay===iso;
+    cells+='<div class="vt-cal-cell'+(isToday?' today':'')+(sel?' sel':'')+(list.length?' has':'')+'" onclick="window._vsCalDay=(window._vsCalDay===\''+iso+'\'?\'\':\''+iso+'\');renderVesselTool()">'
+      +'<div class="vt-cal-d">'+d+(list.length?'<span class="vt-cal-n">'+list.length+'</span>':'')+'</div>'
+      +list.slice(0,2).map(function(v){const c=cColor((v.carriers||[])[0]);return '<div class="vt-cal-chip" style="border-left-color:'+c+'" title="'+_bkE((v.vessel||'')+' V.'+(v.voy||''))+'">'+_bkE(v.vessel||'—')+'</div>';}).join('')
+      +(list.length>2?'<div class="vt-cal-more">+'+(list.length-2)+' chuyến</div>':'')
+    +'</div>';
+  }
+  const prev=new Date(Y,M-1,1), next=new Date(Y,M+1,1);
+  const ymOf=function(d){return d.getFullYear()+'-'+pad(d.getMonth()+1);};
+  const dayList=window._vsCalDay&&byDay[window._vsCalDay]?byDay[window._vsCalDay]:[];
+  const fmtD=function(iso){return iso.split('-').reverse().join('/');};
+  let detail='';
+  if(window._vsCalDay){
+    detail='<div class="vt-cal-detail"><div class="vt-cal-dh">ETD '+fmtD(window._vsCalDay)+' — '+dayList.length+' chuyến</div>'
+      +(dayList.length?dayList.map(function(v){
+        const pod=((v.pods||[])[0]||{}).pod||'—', st=_vtVoyageStatus(v,today);
+        return '<div class="vt-cal-row" onclick="window._vtSelectedVoyId=\''+v._id+'\';window._vtLeftTab=\'list\';window._vtDetailTab=\'info\';renderVesselTool()">'
+          +'<span class="vt-cal-dot" style="background:'+cColor((v.carriers||[])[0])+'"></span>'
+          +'<b>'+_bkE(v.vessel||'—')+'</b> <span style="color:var(--text-tertiary)">V.'+_bkE(v.voy||'—')+'</span>'
+          +'<span style="flex:1"></span><span style="font-size:11px;color:var(--text-secondary)">'+_bkE(v.pol||'—')+' → '+_bkE(pod)+(v.service?' · '+_bkE(v.service):'')+'</span>'
+          +'<span class="vt2-status '+st+'">'+VT_STATUS_LABEL[st]+'</span></div>';
+      }).join(''):'<div style="padding:8px 2px;font-size:12px;color:var(--text-tertiary)">Không có chuyến nào chạy ngày này.</div>')
+    +'</div>';
+  }
+  return '<div class="vt-cal">'
+    +'<div class="vt-cal-nav"><button class="btn sm" onclick="window._vsCalMonth=\''+ymOf(prev)+'\';renderVesselTool()"><i class="ti ti-chevron-left"></i></button>'
+    +'<div class="vt-cal-title">'+MN[M]+' / '+Y+'</div>'
+    +'<button class="btn sm" onclick="window._vsCalMonth=\''+ymOf(next)+'\';renderVesselTool()"><i class="ti ti-chevron-right"></i></button>'
+    +'<button class="btn sm" onclick="window._vsCalMonth=\''+today.slice(0,7)+'\';window._vsCalDay=\''+today+'\';renderVesselTool()">Hôm nay</button></div>'
+    +'<div class="vt-cal-grid">'+['T2','T3','T4','T5','T6','T7','CN'].map(function(x,i){return '<div class="vt-cal-dow'+(i>=5?' we':'')+'">'+x+'</div>';}).join('')+cells+'</div>'
+    +detail
+  +'</div>';
+}
+window._vtSchedCalHtml=_vtSchedCalHtml;
 
 // ── v4.30: Lịch tàu functions ─────────────────────────────────────────────
 function _vtRenderScheduleHtml(vessels){
@@ -51667,7 +51884,7 @@ function _vtRenderScheduleHtml(vessels){
 
   var thS='padding:10px 12px;text-align:left;font-size:11px;font-weight:700;letter-spacing:.3px;white-space:nowrap';
   var inpSt='padding:5px 7px;border-radius:7px;border:1px solid var(--border-light);font-size:11.5px;background:var(--bg-secondary);color:var(--text-primary);flex:1 1 110px;max-width:150px';
-  return '<div style="padding:12px">'
+  var _vsHtml='<div style="padding:12px">'
     +'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:7px">'
       +'<select onchange="window._vsPolFilter=this.value;renderVesselTool()" style="'+selSt+'">'+polOpts+'</select>'
       +'<select onchange="window._vesselFilterPod=this.value;renderVesselTool()" style="'+selSt+'">'+podOpts+'</select>'
@@ -51680,7 +51897,8 @@ function _vtRenderScheduleHtml(vessels){
       +'<label style="font-size:11px;color:var(--text-secondary);flex-shrink:0">đến</label>'
       +'<input type="date" value="'+fDateTo+'" onchange="window._vesselDateTo=this.value;renderVesselTool()" style="'+inpSt+'">'
       +'<div style="display:flex;gap:5px;flex-wrap:wrap">'+statBadges+'</div>'
-      +'<div style="margin-left:auto;display:flex;gap:5px">'
+      +'<div style="margin-left:auto;display:flex;gap:5px;align-items:center">'
+        +'<div class="vt-sc-seg"><button class="'+((window._vsView||'table')==='table'?'on':'')+'" onclick="window._vsView=\'table\';renderVesselTool()" title="Dạng bảng"><i class="ti ti-table"></i> Bảng</button><button class="'+(window._vsView==='cal'?'on':'')+'" onclick="window._vsView=\'cal\';renderVesselTool()" title="Dạng lịch"><i class="ti ti-calendar-month"></i> Lịch</button></div>'
         +'<button class="btn sm" onclick="vesSchedExportPDF()" title="Xuất PDF"><i class="ti ti-file-type-pdf"></i> PDF</button>'
         +'<button class="btn sm" onclick="vesSchedExportExcel()" title="Xuất Excel"><i class="ti ti-table-export"></i> Excel</button>'
         +'<button class="btn sm" onclick="vesSchedCopyZalo()" title="Copy gửi Zalo"><i class="ti ti-brand-whatsapp"></i> Zalo</button>'
@@ -51703,6 +51921,11 @@ function _vtRenderScheduleHtml(vessels){
       +'</table>'
     +'</div>'
   +'</div>';
+  if(window._vsView==='cal'){
+    var _k=_vsHtml.indexOf('<div style="overflow-x:auto;border-radius:10px;border:1px solid #D4DFee');
+    if(_k>0)return _vsHtml.slice(0,_k)+_vtSchedCalHtml(svs,today,cColor)+'</div>';
+  }
+  return _vsHtml;
 }
 window._vtRenderScheduleHtml=_vtRenderScheduleHtml;
 
@@ -53393,7 +53616,9 @@ async function saveVessel(){
       pods:pods, updatedAt:Date.now(), updatedBy:currentUser.email
     };
     if(_vesselEditId){
+      const _oldVes=(cache.vessels||[]).find(function(x){return x._id===_vesselEditId;})||null;
       await fsSet('vessels',_vesselEditId,payload);
+      if(_oldVes)_syncBkReqFromVessel(_vesselEditId,_oldVes,{vessel:payload.vessel,voy:payload.voy,etd:payload.etd,pol:payload.pol});
     } else {
       payload.createdAt=Date.now(); payload.createdBy=currentUser.email;
       const newId='ves_'+Date.now()+'_'+Math.random().toString(36).slice(2,6);
@@ -58896,7 +59121,7 @@ body.ui2 .u2c-cell{height:52px}
 
 /* ═════ A 3.23 — nút container (thân gợn sóng, thanh ray trên/dưới, chốt cửa) + Excel cạnh bộ lọc ═════ */
 body.ui2 #u2ShipHead .act .bk,body.ui2 #u2ShipHead .act .p{
-  border-radius:4px;padding-right:50px;
+  border-radius:4px;padding-right:52px!important;
   background:
     linear-gradient(rgba(0,0,0,.34),rgba(0,0,0,.34)) top/100% 5px no-repeat,
     linear-gradient(rgba(0,0,0,.34),rgba(0,0,0,.34)) bottom/100% 5px no-repeat,
@@ -59026,6 +59251,13 @@ body.ui2 #page-notes .cal-pagehead,body.ui2 #page-service-report .cal-pagehead{m
 body.ui2 #page-settings [id^="stg_tab_"]>div:first-child:not(.table-card){border-bottom:0!important;padding-bottom:0!important;margin-bottom:2.6rem!important}
 body.ui2 #page-settings [id^="stg_tab_"]>div:first-child:not(.table-card)>div:last-child>div:first-child{font-family:var(--ui2-disp);font-size:24px!important;font-weight:800!important;letter-spacing:-.02em}
 body.ui2 #page-settings [id^="stg_tab_"]>div:first-child:not(.table-card)>div:last-child>div:last-child{color:#A9C9FF!important}
+/* A 3.24 — sidebar Setting: nhãn bị JS gán nền sáng → ép trong suốt; trạng thái đang chọn rõ ràng */
+body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"]>span:not([style*="margin-left:auto"]){background:transparent!important;color:inherit!important}
+body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"]>span[style*="margin-left:auto"]{background:rgba(255,255,255,.16)!important;color:#fff!important}
+body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="26, 75, 140"],body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="#1a4b8c"]{background:#F5B53F!important;color:#0B1F4B!important;box-shadow:0 6px 16px rgba(245,181,63,.3)}
+body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="26, 75, 140"]>span[style*="margin-left:auto"],body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="#1a4b8c"]>span[style*="margin-left:auto"]{background:#0B1F4B!important;color:#fff!important}
+body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="26, 75, 140"]>div:first-child,body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="#1a4b8c"]>div:first-child{background:rgba(11,31,75,.14)!important}
+body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="26, 75, 140"] .ti,body.ui2 #page-settings #stg_sidebar button[id^="stg_tabbtn_"][style*="#1a4b8c"] .ti{color:#0B1F4B!important}
 @media (max-width:768px){
   body.ui2 #page-booking .bk-head,body.ui2 #page-booking .bk-tabs,body.ui2 #page-booking .bk-tool,body.ui2 #page-notes .cal-pagehead,body.ui2 #page-notes .cal-stats,body.ui2 #page-service-report .cal-pagehead,body.ui2 #page-vessel .vt2-crumb,body.ui2 #page-vessel .vt2-sub,body.ui2 #page-vessel .vt2-topbar,body.ui2 #page-vessel .vt2-kpi-row,body.ui2 #page-salesupport>div:nth-child(1),body.ui2 #page-salesupport>div:nth-child(2){padding-left:14px!important;padding-right:14px!important}
   body.ui2 #page-booking .bk-title h2,body.ui2 #page-notes .cal-pagehead-title,body.ui2 #page-service-report .cal-pagehead-title,body.ui2 #page-vessel .vt2-crumb,body.ui2 #page-salesupport>div:nth-child(1){font-size:24px!important}
