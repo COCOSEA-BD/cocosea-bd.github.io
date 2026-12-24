@@ -2177,7 +2177,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.29';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.31';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -5073,7 +5073,7 @@ function renderLot(tt){
     <button class="btn sm" data-tt="${tt}" onclick="setStatusQuickFilter(this.dataset.tt,'vst_no')" style="font-size:11px;padding:6px 10px;color:#B91C1C;border-color:#B91C1C55;flex-shrink:0;white-space:nowrap"><i class="ti ti-alert-triangle" style="font-size:11px"></i> Chưa VST</button>
     <button class="btn sm" data-tt="${tt}" onclick="setStatusQuickFilter(this.dataset.tt,'doc_pending')" style="font-size:11px;padding:6px 10px;color:#B45309;border-color:#B4530955;flex-shrink:0;white-space:nowrap"><i class="ti ti-file-alert" style="font-size:11px"></i> Chưa gửi Ctừ</button>
     <div style="width:1px;align-self:stretch;background:var(--border-light);flex-shrink:0;margin:0 2px"></div>
-    <button class="btn sm" data-tt="${tt}" onclick="exportLotListExcel(this.dataset.tt)" style="font-size:11px;padding:6px 10px;color:#0F6E56;border-color:#0F6E56;flex-shrink:0;white-space:nowrap" title="Xuất Excel danh sách đang hiển thị (theo đúng bộ lọc hiện tại)"><i class="ti ti-file-spreadsheet" style="font-size:11px"></i> Excel</button>
+    <button class="btn sm" data-tt="${tt}" onclick="openLotReport(this.dataset.tt)" style="font-size:11px;padding:6px 10px;color:#103A6F;border-color:#103A6F;flex-shrink:0;white-space:nowrap" title="Báo cáo: trang hiện tại hoặc theo Shipper &amp; mốc thời gian (Excel / PDF)"><i class="ti ti-report" style="font-size:11px"></i> Report</button>
     <button class="btn sm" id="lotFilterAddBtn_${tt}" data-tt="${tt}" onclick="_lotFilterMenu(this.dataset.tt,event)" style="font-size:11px;padding:6px 10px;flex-shrink:0;white-space:nowrap" title="Thêm bộ lọc nâng cao (Shipper/Carrier/POD/Cargo/Khóa-VST)"><i class="ti ti-filter-plus" style="font-size:12px"></i> Bộ lọc</button>
     ${tt==='xuat'?_picToggleHtml():''}
     <select id="fst_${tt}" style="width:150px;flex-shrink:0" onchange="renderLotTable('${tt}')">
@@ -5781,6 +5781,349 @@ async function exportLotListExcel(tt,S){ S=S||tt;
   toast('Đã xuất Excel: '+stt+' lô hàng');
 }
 window.exportLotListExcel=exportLotListExcel;
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A 3.31 — Nút "Report" ở Shipment List: popup 2 lựa chọn (Trang hiện tại / Theo Shipper + ETD),
+// mỗi lựa chọn xuất Excel + PDF. Lựa chọn 2 TÁI DÙNG Job Report (_jobReportData/_jobReportExcel/_jobReportPdf).
+// ═══════════════════════════════════════════════════════════════════════════
+function _lotVolInfo(r){
+  const out={qty:0,units:{},text:''};
+  const bks=(r.bookings&&r.bookings.length)?r.bookings:[{vol:r.vol,typeCont:r.typeCont}];
+  const parts=[];
+  bks.forEach(function(b){
+    const n=parseFloat(b.vol), q=isNaN(n)?0:n;
+    const u=((b.typeCont||r.typeCont)||'').toString().trim();
+    out.qty+=q;
+    if(u)out.units[u]=(out.units[u]||0)+q;
+    if(b.vol||u)parts.push((b.vol?(b.vol+' x '):'')+u);
+  });
+  out.text=parts.join(' + ');
+  return out;
+}
+function _lotUnitsText(units){
+  return Object.keys(units||{}).sort().map(function(u){return units[u]+' x '+u;}).join(', ');
+}
+function _lotFilterText(tt,S){
+  const FST_LABEL={confirm:'Confirm',standby:'Stand by',xuat:'Xuất khẩu',nhap:'Nhập khẩu',ls:'Local Service',vst_yes:'Đã VST',vst_no:'Chưa VST',doc_pending:'Chưa gửi chứng từ'};
+  const v=function(id){return (g(id+'_'+S)&&g(id+'_'+S).value||'').trim();};
+  const parts=[];
+  if(v('fst'))parts.push('Trạng thái: '+(FST_LABEL[v('fst')]||v('fst')));
+  if(v('etdFrom')||v('etdTo'))parts.push('ETD: '+(v('etdFrom')?_fmtDMY(v('etdFrom')):'...')+' – '+(v('etdTo')?_fmtDMY(v('etdTo')):'...'));
+  if(v('srch'))parts.push('Tìm: "'+v('srch')+'"');
+  if(v('sfShipper'))parts.push('Shipper: '+v('sfShipper'));
+  if(v('sfCarrier'))parts.push('Carrier: '+v('sfCarrier'));
+  if(v('sfPod'))parts.push('POD: '+v('sfPod'));
+  if(v('sfCargo'))parts.push('Cargo: '+v('sfCargo'));
+  if(v('sfLock'))parts.push('Khóa/VST: '+v('sfLock'));
+  if(v('sfBill'))parts.push('Bill: '+v('sfBill'));
+  return parts.length?parts.join('  |  '):'Tất cả lô hàng đang hiển thị';
+}
+function _lotPageReportData(tt,S){
+  S=S||tt;
+  const rows=_filterLotRows(tt,S);
+  const partnersRef=cache.partners||{};
+  const pn=function(v){ if(!v)return ''; const p=partnersRef[v]; return (p&&(p.shortname||p.name))||v; };
+  const LH={'XK - Xuất khẩu':'Xuất khẩu','IM - Nhập khẩu':'Nhập khẩu','LS - Local Service':'Local Service'};
+  const progress=function(r){
+    const parts=[];
+    if(r.loaiHang==='IM - Nhập khẩu'){ parts.push(r.thongQuan?'Đã TQ':'Chưa TQ'); }
+    else if(_vstOn(r)){ parts.push(r.vstConfirmed?'Đã VST':'Chưa VST'); }
+    if(r.docTrackEnabled&&(r.docTrackKeys||[]).length){ parts.push('Ctừ: '+_docTrackSentKeys(r).length+'/'+r.docTrackKeys.length); }
+    return parts.join(' | ')||'—';
+  };
+  const items=rows.map(function(r){
+    const bkList=(r.bookings&&r.bookings.length)?r.bookings.map(function(b){return b.bookingNo;}).filter(Boolean):[r.bookingNo].filter(Boolean);
+    const vi=_lotVolInfo(r);
+    return {
+      jobId:r.jobNo||'', booking:bkList.join(', ')||'—', mbl:r.mblNo||'',
+      loai:LH[r.loaiHang]||r.loaiHang||'', shipper:pn(r.shipper||r.supplier||''), shipperKey:(r.shipper||r.supplier||''),
+      tenHang:r.tenHang||'', cargo:r.cargoType||'', volText:vi.text||'—',
+      pol:r.pol||'', pod:r.pod||'', vesselVoy:(r.vessel||'')+(r.voy?(' / V.'+r.voy):''),
+      etd:r.etd||'', eta:r.eta||'', carrier:pn(r.carrier||''), status:r.status||'', progress:progress(r),
+      locked:r.locked?'Đã khóa':'Chưa khóa', _vi:vi
+    };
+  });
+  const totalCont=items.reduce(function(s,x){return s+x._vi.qty;},0);
+  const allUnits={};
+  items.forEach(function(x){Object.keys(x._vi.units).forEach(function(u){allUnits[u]=(allUnits[u]||0)+x._vi.units[u];});});
+  const group=function(keyFn,emptyLabel){
+    const m={};
+    items.forEach(function(x){
+      const k=keyFn(x)||emptyLabel;
+      if(!m[k])m[k]={name:k,lots:0,qty:0,units:{}};
+      m[k].lots++; m[k].qty+=x._vi.qty;
+      Object.keys(x._vi.units).forEach(function(u){m[k].units[u]=(m[k].units[u]||0)+x._vi.units[u];});
+    });
+    return Object.keys(m).sort().map(function(k){var o=m[k]; return {name:o.name,lots:o.lots,qty:o.qty,detail:_lotUnitsText(o.units)};});
+  };
+  const shippers={}; items.forEach(function(x){ if(x.shipperKey)shippers[x.shipperKey]=1; });
+  return {
+    tt:tt, S:S, items:items, lotCount:items.length, totalCont:totalCont, unitsText:_lotUnitsText(allUnits),
+    shipperCount:Object.keys(shippers).length, filterText:_lotFilterText(tt,S),
+    byStatus:group(function(x){return x.status;},'(Chưa có trạng thái)'),
+    byCargo:group(function(x){return x.tenHang;},'(Không rõ tên hàng)'),
+    title:tt==='xuat'?'BÁO CÁO DANH SÁCH LÔ HÀNG — XUẤT KHẨU':'BÁO CÁO DANH SÁCH LÔ HÀNG — NHẬP KHẨU',
+    fileTag:tt==='xuat'?'XuatKhau':'NhapKhau'
+  };
+}
+
+async function _lotPageReportExcel(data){
+  const ExcelJS=window.ExcelJS;
+  if(!ExcelJS){toast('Đang tải thư viện Excel, thử lại sau','error');return;}
+  setLoading(true,'Đang tạo Excel...');
+  const C={primary:'FF0F766E',secondary:'FF103A6F',card:'FFF7F9F8',border:'FFD8DEDC',textDark:'FF1A2E2A',textGray:'FF667085'};
+  var logoB64=null;
+  try{
+    var lr=await fetch(new URL('icons/icon-navy-192.png',location.href).href);
+    if(lr&&lr.ok){ var u8=new Uint8Array(await lr.arrayBuffer()); var bin=''; for(var i=0;i<u8.length;i++)bin+=String.fromCharCode(u8[i]); logoB64=btoa(bin); }
+  }catch(e){}
+  try{
+    const wb=new ExcelJS.Workbook(); wb.creator='CocoFlow ERP'; wb.created=new Date();
+    var logoId=null; if(logoB64){ try{logoId=wb.addImage({base64:logoB64,extension:'png'});}catch(e){logoId=null;} }
+    const ws=wb.addWorksheet('Shipment List',{
+      pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0,margins:{left:0.3,right:0.3,top:0.4,bottom:0.4,header:0.2,footer:0.2}},
+      views:[{showGridLines:false,state:'frozen',ySplit:9}]
+    });
+    const LC=18;
+    ws.columns=[5,13,24,18,12,22,20,10,15,10,10,22,11,11,16,11,20,10].map(function(w){return {width:w};});
+    const thinB=function(color){var s={style:'thin',color:{argb:color||C.border}};return {top:s,left:s,bottom:s,right:s};};
+    const fill=function(argb){return {type:'pattern',pattern:'solid',fgColor:{argb:argb}};};
+    if(logoId!==null){ try{ws.addImage(logoId,{tl:{col:0.15,row:0.15},ext:{width:38,height:38}});}catch(e){} }
+    ws.getRow(1).height=24; ws.getRow(2).height=17; ws.getRow(3).height=16;
+    const co=_coInfo();
+    ws.mergeCells(1,2,1,5); {const c=ws.getCell(1,2);c.value=co.name;c.font={bold:true,size:15,color:{argb:C.secondary}};c.alignment={horizontal:'left',vertical:'middle'};}
+    ws.mergeCells(2,2,2,5); {const c=ws.getCell(2,2);c.value='Keep Going – Keep Growing';c.font={bold:true,italic:true,size:9,color:{argb:C.primary}};c.alignment={horizontal:'left',vertical:'top'};}
+    ws.mergeCells(1,6,1,12); {const c=ws.getCell(1,6);c.value=data.title;c.font={bold:true,size:16,color:{argb:C.secondary}};c.alignment={horizontal:'center',vertical:'middle'};}
+    ws.mergeCells(2,6,2,12); {const c=ws.getCell(2,6);c.value='SHIPMENT LIST  •  '+fd(new Date().toISOString().slice(0,10));c.font={bold:true,size:10,color:{argb:'FFFFFFFF'}};c.alignment={horizontal:'center',vertical:'middle'};c.fill=fill(C.secondary);}
+    ws.mergeCells(1,13,3,18);
+    {const c=ws.getCell(1,13);
+      c.value={richText:[
+        {font:{bold:true,size:10,color:{argb:C.secondary}},text:'PHẠM VI BÁO CÁO\n'},
+        {font:{size:8.5,color:{argb:C.textGray}},text:data.filterText}
+      ]};
+      c.alignment={horizontal:'left',vertical:'top',wrapText:true};
+    }
+    ws.getRow(4).height=8;
+    ws.getRow(5).height=14; ws.getRow(6).height=24;
+    const cards=[
+      {label:'TỔNG SỐ LÔ',val:data.lotCount,color:C.textDark,c1:1,c2:5},
+      {label:'TỔNG CONTAINER',val:data.totalCont,color:C.primary,c1:6,c2:9},
+      {label:'SỐ SHIPPER / NCC',val:data.shipperCount,color:C.secondary,c1:10,c2:14},
+      {label:'NGÀY LẬP BÁO CÁO',val:fd(new Date().toISOString().slice(0,10)),color:C.textDark,isText:true,c1:15,c2:18}
+    ];
+    cards.forEach(function(cd){
+      ws.mergeCells(5,cd.c1,5,cd.c2);
+      var lc=ws.getCell(5,cd.c1); lc.value=cd.label; lc.font={bold:true,size:8.5,color:{argb:C.textGray}}; lc.alignment={horizontal:'center',vertical:'bottom'};
+      ws.mergeCells(6,cd.c1,6,cd.c2);
+      var nc=ws.getCell(6,cd.c1); nc.value=cd.val; if(!cd.isText)nc.numFmt='0';
+      nc.font={bold:true,size:12,color:{argb:cd.color}}; nc.alignment={horizontal:'center',vertical:'top'};
+      for(let rr=5;rr<=6;rr++)for(let cc=cd.c1;cc<=cd.c2;cc++){ws.getCell(rr,cc).border=thinB();ws.getCell(rr,cc).fill=fill('FFFFFFFF');}
+    });
+    ws.getRow(7).height=8;
+    const HEAD=9; ws.getRow(HEAD).height=26;
+    const headers=['STT','Job ID','Booking No','MBL','Loại hình','Shipper / NCC','Tên hàng','Cargo','Vol x Type','POL','POD','Vessel / Voyage','ETD','ETA','Carrier','Status','Tiến độ','Khóa'];
+    headers.forEach(function(h,i){
+      const c=ws.getCell(HEAD,i+1); c.value=h; c.font={bold:true,size:9,color:{argb:'FFFFFFFF'}};
+      c.fill=fill(C.secondary); c.alignment={horizontal:'center',vertical:'middle',wrapText:true}; c.border=thinB(C.secondary);
+    });
+    ws.autoFilter={from:{row:HEAD,column:1},to:{row:HEAD,column:LC}};
+    ws.pageSetup.printTitlesRow=HEAD+':'+HEAD;
+    var rIdx=HEAD+1;
+    data.items.forEach(function(x,idx){
+      const bg=idx%2===0?'FFFFFFFF':'FFF7F8FA';
+      const row=ws.getRow(rIdx); row.height=18;
+      const vals=[idx+1,x.jobId,x.booking,x.mbl,x.loai,x.shipper,x.tenHang,x.cargo,x.volText,x.pol,x.pod,x.vesselVoy,_fmtDMY(x.etd),_fmtDMY(x.eta),x.carrier,x.status,x.progress,x.locked];
+      vals.forEach(function(v,i){
+        const c=row.getCell(i+1); c.value=v; c.font={size:9.5,color:{argb:C.textDark}};
+        c.alignment={vertical:'middle',wrapText:true,horizontal:(i===0||i===12||i===13)?'center':'left'};
+        c.border=thinB(); c.fill=fill(bg);
+      });
+      row.getCell(2).font={bold:true,size:9.5,color:{argb:C.secondary}};
+      rIdx++;
+    });
+    // Dòng tổng
+    ws.mergeCells(rIdx,1,rIdx,8);
+    {const c=ws.getCell(rIdx,1);c.value='TỔNG CỘNG: '+data.lotCount+' lô hàng';c.font={bold:true,size:10,color:{argb:C.secondary}};c.alignment={horizontal:'left',vertical:'middle'};}
+    ws.mergeCells(rIdx,9,rIdx,18);
+    {const c=ws.getCell(rIdx,9);c.value='Tổng container: '+data.totalCont+(data.unitsText?('  ('+data.unitsText+')'):'');c.font={bold:true,size:10,color:{argb:C.primary}};c.alignment={horizontal:'left',vertical:'middle'};}
+    for(let cc=1;cc<=LC;cc++){const c=ws.getCell(rIdx,cc);c.fill=fill('FFE8EEF8');c.border={top:{style:'medium',color:{argb:C.secondary}},bottom:{style:'thin',color:{argb:C.secondary}}};}
+    ws.getRow(rIdx).height=20;
+    rIdx+=2;
+    const statTable=function(title,list,firstCol,startRow,color){
+      ws.mergeCells(startRow,1,startRow,LC);
+      const t=ws.getCell(startRow,1); t.value=title; t.font={bold:true,size:11,color:{argb:C.secondary}};
+      let sy=startRow+1;
+      [[1,5,firstCol],[6,7,'Số lô'],[8,10,'Số cont (tổng)'],[11,18,'Chi tiết loại cont']].forEach(function(h){
+        ws.mergeCells(sy,h[0],sy,h[1]);
+        for(let cc=h[0];cc<=h[1];cc++){const c=ws.getCell(sy,cc);c.fill=fill(color);c.border=thinB(color);}
+        const c=ws.getCell(sy,h[0]); c.value=h[2]; c.font={bold:true,size:9,color:{argb:'FFFFFFFF'}}; c.alignment={horizontal:'center',vertical:'middle'};
+      });
+      sy++;
+      list.forEach(function(s,idx){
+        const bg=idx%2===0?'FFFFFFFF':'FFF7F8FA';
+        [[1,5,s.name,'left',true],[6,7,s.lots,'center',false],[8,10,s.qty,'center',false],[11,18,s.detail,'left',false]].forEach(function(h){
+          ws.mergeCells(sy,h[0],sy,h[1]);
+          for(let cc=h[0];cc<=h[1];cc++){const c=ws.getCell(sy,cc);c.fill=fill(bg);c.border=thinB();}
+          const c=ws.getCell(sy,h[0]); c.value=h[2]; c.font={size:9.5,bold:h[4],color:{argb:C.textDark}}; c.alignment={vertical:'middle',horizontal:h[3]};
+        });
+        sy++;
+      });
+      return sy;
+    };
+    rIdx=statTable('THỐNG KÊ THEO TRẠNG THÁI',data.byStatus,'Trạng thái',rIdx,C.secondary)+1;
+    statTable('THỐNG KÊ THEO TÊN HÀNG',data.byCargo,'Tên hàng',rIdx,C.primary);
+    const buf=await wb.xlsx.writeBuffer();
+    const blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download='ShipmentReport_'+data.fileTag+'_'+new Date().toISOString().slice(0,10)+'.xlsx';
+    document.body.appendChild(a); a.click(); setTimeout(function(){document.body.removeChild(a);URL.revokeObjectURL(url);},1000);
+    toast('Đã xuất Excel: '+data.lotCount+' lô hàng');
+    closeOv('lotReportOv');
+  }catch(e){toast('Lỗi: '+e.message,'error');}
+  setLoading(false);
+}
+
+function _lotPageReportPdf(data){
+  setLoading(true,'Đang tạo file PDF...');
+  _loadJsPdf(function(){
+    try{
+      const doc=new window.jspdf.jsPDF({unit:'pt',format:'a4',orientation:'landscape'});
+      _registerRobotoFont(doc); doc.setFont('Roboto','normal');
+      const co=_coInfo();
+      const pageW=doc.internal.pageSize.getWidth(), pageH=doc.internal.pageSize.getHeight();
+      const ML=30,MR=30;
+      const NAVY=[16,58,111], PRIMARY=[15,118,110], GREY=[102,112,133], LIGHTGRAY=[247,248,250], BORDERC=[229,231,235];
+      doc.setFont('Roboto','bold'); doc.setFontSize(16); doc.setTextColor(PRIMARY[0],PRIMARY[1],PRIMARY[2]); doc.text(co.name,ML,36);
+      doc.setFont('Roboto','normal'); doc.setFontSize(8.5); doc.setTextColor(GREY[0],GREY[1],GREY[2]); doc.text('Keep Going . Keep Growing',ML,48);
+      doc.setFont('Roboto','bold'); doc.setFontSize(16); doc.setTextColor(NAVY[0],NAVY[1],NAVY[2]); doc.text(data.title,pageW-MR,36,{align:'right'});
+      doc.setFont('Roboto','normal'); doc.setFontSize(8.5); doc.setTextColor(GREY[0],GREY[1],GREY[2]);
+      doc.text('SHIPMENT LIST  •  '+new Date().toLocaleDateString('vi-VN'),pageW-MR,48,{align:'right'});
+      doc.setDrawColor(NAVY[0],NAVY[1],NAVY[2]); doc.setLineWidth(1.2); doc.line(ML,58,pageW-MR,58);
+      let y=68; const cardH=30;
+      doc.setFillColor(LIGHTGRAY[0],LIGHTGRAY[1],LIGHTGRAY[2]); doc.roundedRect(ML,y,pageW-ML-MR,cardH,3,3,'F');
+      doc.setDrawColor(BORDERC[0],BORDERC[1],BORDERC[2]); doc.setLineWidth(0.7); doc.roundedRect(ML,y,pageW-ML-MR,cardH,3,3,'S');
+      doc.setFillColor(PRIMARY[0],PRIMARY[1],PRIMARY[2]); doc.roundedRect(ML,y,3,cardH,1.5,1.5,'F');
+      const cw=(pageW-ML-MR-14);
+      const cols=[{label:'TỔNG SỐ LÔ',val:String(data.lotCount),w:.14},{label:'TỔNG CONTAINER',val:String(data.totalCont),w:.16},{label:'SỐ SHIPPER / NCC',val:String(data.shipperCount),w:.16},{label:'PHẠM VI BÁO CÁO',val:data.filterText,w:.54}];
+      let cx=ML+14;
+      cols.forEach(function(cd){
+        doc.setFont('Roboto','bold'); doc.setFontSize(7); doc.setTextColor(GREY[0],GREY[1],GREY[2]); doc.text(cd.label,cx,y+12);
+        doc.setFont('Roboto','bold'); doc.setFontSize(cd.w>.5?8.5:10.5); doc.setTextColor(NAVY[0],NAVY[1],NAVY[2]);
+        let v=cd.val, maxW=cw*cd.w-8; while(v.length>4&&doc.getTextWidth(v)>maxW)v=v.slice(0,-2); if(v!==cd.val)v=v.replace(/\s*$/,'')+'…';
+        doc.text(v,cx,y+23); cx+=cw*cd.w;
+      });
+      y+=cardH+12;
+      const head=[['STT','Job ID','Booking / MBL','Loại','Shipper / NCC','Tên hàng','Cargo','Vol x Type','POL','POD','Vessel / Voy','ETD','ETA','Carrier','Status','Tiến độ']];
+      const body=data.items.map(function(x,i){
+        return [i+1,x.jobId,x.booking+(x.mbl?('\nMBL '+x.mbl):''),x.loai,x.shipper,x.tenHang,x.cargo,x.volText,x.pol,x.pod,x.vesselVoy,_fmtDMY(x.etd),_fmtDMY(x.eta),x.carrier,x.status,x.progress];
+      });
+      const footTxt='COCO SEA — Shipment List  •  '+new Date().toLocaleDateString('vi-VN');
+      doc.autoTable({
+        head:head, body:body, startY:y,
+        styles:{font:'Roboto',fontSize:6.5,cellPadding:2.2,overflow:'linebreak',lineColor:BORDERC,lineWidth:.5,textColor:[26,46,42]},
+        headStyles:{font:'Roboto',fontStyle:'bold',fillColor:NAVY,textColor:[255,255,255],halign:'center',valign:'middle'},
+        alternateRowStyles:{fillColor:LIGHTGRAY},
+        columnStyles:{0:{halign:'center',cellWidth:18},1:{fontStyle:'bold',textColor:PRIMARY,cellWidth:44},11:{halign:'center',cellWidth:47},12:{halign:'center',cellWidth:47}},
+        margin:{left:ML,right:MR,bottom:28},
+        didDrawPage:function(){
+          doc.setFont('Roboto','normal'); doc.setFontSize(7); doc.setTextColor(150,150,150);
+          doc.text(footTxt,ML,pageH-14); doc.text('Trang '+doc.internal.getNumberOfPages(),pageW-MR-30,pageH-14);
+        }
+      });
+      {
+        let ty=(doc.lastAutoTable&&doc.lastAutoTable.finalY||y)+4;
+        if(ty>pageH-50){ doc.addPage(); ty=40; }
+        doc.setFillColor(232,238,248); doc.rect(ML,ty,pageW-ML-MR,16,'F');
+        doc.setDrawColor(NAVY[0],NAVY[1],NAVY[2]); doc.setLineWidth(1); doc.line(ML,ty,pageW-ML,ty);
+        doc.setFont('Roboto','bold'); doc.setFontSize(8); doc.setTextColor(NAVY[0],NAVY[1],NAVY[2]);
+        doc.text('TỔNG CỘNG: '+data.lotCount+' lô hàng',ML+6,ty+11);
+        doc.setTextColor(PRIMARY[0],PRIMARY[1],PRIMARY[2]);
+        doc.text('Tổng container: '+data.totalCont+(data.unitsText?('  ('+data.unitsText+')'):''),ML+200,ty+11);
+        doc.lastAutoTable.finalY=ty+16;
+      }
+      const stat=function(title,list,first,color){
+        let sy=(doc.lastAutoTable&&doc.lastAutoTable.finalY||y)+20;
+        if(sy>pageH-90){ doc.addPage(); sy=40; }
+        doc.setFillColor(color[0],color[1],color[2]); doc.roundedRect(ML,sy-11,pageW-ML-MR,16,2,2,'F');
+        doc.setFont('Roboto','bold'); doc.setFontSize(9.5); doc.setTextColor(255,255,255); doc.text(title,ML+6,sy);
+        doc.autoTable({
+          head:[[first,'Số lô','Số cont (tổng)','Chi tiết loại cont']],
+          body:list.map(function(s){return [s.name,s.lots,s.qty,s.detail];}),
+          startY:sy+10,
+          styles:{font:'Roboto',fontSize:8,cellPadding:3,overflow:'linebreak',lineColor:BORDERC,lineWidth:.5,textColor:[26,46,42]},
+          headStyles:{font:'Roboto',fontStyle:'bold',fillColor:NAVY,textColor:[255,255,255],halign:'center',valign:'middle'},
+          alternateRowStyles:{fillColor:LIGHTGRAY},
+          columnStyles:{0:{fontStyle:'bold'},1:{halign:'center',cellWidth:50},2:{halign:'center',cellWidth:70}},
+          margin:{left:ML,right:MR,bottom:28},
+          didDrawPage:function(){ doc.setFont('Roboto','normal'); doc.setFontSize(7); doc.setTextColor(150,150,150); doc.text(footTxt,ML,pageH-14); doc.text('Trang '+doc.internal.getNumberOfPages(),pageW-MR-30,pageH-14); }
+        });
+      };
+      stat('THỐNG KÊ THEO TRẠNG THÁI',data.byStatus,'Trạng thái',NAVY);
+      stat('THỐNG KÊ THEO TÊN HÀNG',data.byCargo,'Tên hàng',PRIMARY);
+      doc.save('ShipmentReport_'+data.fileTag+'_'+new Date().toISOString().slice(0,10)+'.pdf');
+      toast('Đã xuất PDF: '+data.lotCount+' lô hàng');
+      closeOv('lotReportOv');
+    }catch(e){toast('Lỗi PDF: '+e.message,'error');}
+    setLoading(false);
+  });
+}
+
+function openLotReport(tt,S){
+  S=S||tt;
+  window._lrCtx={tt:tt,S:S};
+  const n=_filterLotRows(tt,S).length;
+  const allR=[...(cache.xuat||[]),...(cache.nhap||[])];
+  const shippers=[...new Set(allR.map(function(r){return r.shipper||r.supplier||'';}).filter(Boolean))].sort();
+  const shipperOpts='<option value="">— Tất cả shipper —</option>'+shippers.map(function(s){var nm=(cache.partners&&cache.partners[s]&&(cache.partners[s].shortname||cache.partners[s].name))||s;return '<option value="'+_bkE(s)+'">'+_bkE(nm)+'</option>';}).join('');
+  const today=new Date().toISOString().slice(0,10);
+  const d=new Date(); d.setMonth(d.getMonth()-1); const monthAgo=d.toISOString().slice(0,10);
+  let ov=g('lotReportOv');
+  if(!ov){ov=document.createElement('div');ov.id='lotReportOv';ov.className='ov';ov.style.padding='.75rem';document.body.appendChild(ov);}
+  ov.className='ov';
+  const card='border:1px solid var(--border-light,#e5e7eb);border-radius:12px;padding:14px 16px;margin-bottom:12px;background:var(--bg-secondary,#f8fafc)';
+  const btnX='<button class="btn" onclick="_lrRun(\'%K%\',\'pdf\')" style="color:#b91c1c;border-color:#b91c1c"><i class="ti ti-file-type-pdf"></i> Xuất PDF</button>'
+            +'<button class="btn pri" onclick="_lrRun(\'%K%\',\'excel\')" style="background:#0F6E56;border-color:#0F6E56"><i class="ti ti-file-spreadsheet"></i> Xuất Excel</button>';
+  ov.innerHTML='<div class="modal" style="max-width:600px">'
+    +'<div class="mhdr"><div><div class="mtitle"><i class="ti ti-report" style="margin-right:6px;color:#1a4b8c"></i>Report — Báo cáo danh sách lô hàng</div><div class="msub">Chọn loại báo cáo, sau đó xuất Excel hoặc PDF</div></div>'
+    +'<div class="mhdr-btns"><button class="rac" onclick="closeOv(\'lotReportOv\')"><i class="ti ti-x"></i></button></div></div>'
+    +'<div style="padding:4px 2px 0">'
+      +'<div style="'+card+'">'
+        +'<div style="font-weight:700;font-size:13px;color:#103A6F;display:flex;align-items:center;gap:6px"><i class="ti ti-list-details"></i> Báo cáo trang hiện tại</div>'
+        +'<div style="font-size:12px;color:var(--text-secondary,#475569);margin:6px 0 4px"><b>'+n+'</b> lô đang hiển thị theo bộ lọc hiện tại</div>'
+        +'<div style="font-size:11px;color:var(--text-tertiary,#64748b);margin-bottom:10px">'+_bkE(_lotFilterText(tt,S))+'</div>'
+        +'<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">'+btnX.replace(/%K%/g,'page')+'</div>'
+      +'</div>'
+      +'<div style="'+card+'">'
+        +'<div style="font-weight:700;font-size:13px;color:#103A6F;display:flex;align-items:center;gap:6px"><i class="ti ti-user-search"></i> Báo cáo theo Shipper &amp; mốc thời gian <span style="font-weight:500;font-size:11px;color:var(--text-tertiary,#64748b)">(Job Report)</span></div>'
+        +'<div class="fg" style="margin-top:8px">'
+          +'<div class="fi full"><label class="lbl">Shipper</label><select id="lr_shipper">'+shipperOpts+'</select></div>'
+          +'<div class="fi"><label class="lbl">Loại</label><select id="lr_loai"><option value="all">Xuất + Nhập</option><option value="xuat"'+(tt==='xuat'?' selected':'')+'>Chỉ Xuất</option><option value="nhap"'+(tt==='nhap'?' selected':'')+'>Chỉ Nhập</option></select></div>'
+          +'<div class="fi"><label class="lbl">&nbsp;</label><div style="font-size:11px;color:var(--text-tertiary);padding-top:8px">Lọc theo ETD</div></div>'
+          +'<div class="fi"><label class="lbl">ETD từ</label><input type="date" id="lr_from" value="'+monthAgo+'"/></div>'
+          +'<div class="fi"><label class="lbl">ETD đến</label><input type="date" id="lr_to" value="'+today+'"/></div>'
+        +'</div>'
+        +'<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:10px">'+btnX.replace(/%K%/g,'shipper')+'</div>'
+      +'</div>'
+    +'</div>'
+    +'<div class="mftr"><button class="btn" onclick="closeOv(\'lotReportOv\')">Đóng</button></div>'
+  +'</div>';
+  openOv('lotReportOv');
+}
+window.openLotReport=openLotReport;
+
+async function _lrRun(kind,fmt){
+  const ctx=window._lrCtx||{tt:'xuat',S:'xuat'};
+  try{
+    if(kind==='page'){
+      const data=_lotPageReportData(ctx.tt,ctx.S);
+      if(!data.lotCount){toast('Không có lô hàng nào để xuất (theo bộ lọc hiện tại)','error');return;}
+      if(fmt==='excel')await _lotPageReportExcel(data); else _lotPageReportPdf(data);
+    } else {
+      await _jobReportExport(fmt,{shipper:(g('lr_shipper')||{}).value||'',loai:(g('lr_loai')||{}).value||'all',from:(g('lr_from')||{}).value||'',to:(g('lr_to')||{}).value||''});
+    }
+  }catch(e){ toast('Lỗi: '+e.message,'error'); setLoading(false); }
+}
+window._lrRun=_lrRun;
 
 // Helper: click tên tàu trong danh sách lô → mở Vessel Tool editor
 function _openVesselFromLot(vesName,voy,cy,si,etd){
@@ -32105,11 +32448,12 @@ async function _jobReportCompareExportExcel(){
 }
 window._jobReportCompareExportExcel=_jobReportCompareExportExcel;
 
-function _jobReportData(){
-  const shipper=g('jr_shipper')?.value||'';
-  const loai=g('jr_loai')?.value||'all';
-  const from=g('jr_from')?.value||'';
-  const to=g('jr_to')?.value||'';
+function _jobReportData(o){
+  o=o||null;
+  const shipper=o?(o.shipper||''):(g('jr_shipper')?.value||'');
+  const loai=o?(o.loai||'all'):(g('jr_loai')?.value||'all');
+  const from=o?(o.from||''):(g('jr_from')?.value||'');
+  const to=o?(o.to||''):(g('jr_to')?.value||'');
   let lots=[];
   if(loai==='all'||loai==='xuat')lots=lots.concat((cache.xuat||[]).map(function(r){return Object.assign({},r,{_tt:'xuat'});}));
   if(loai==='all'||loai==='nhap')lots=lots.concat((cache.nhap||[]).map(function(r){return Object.assign({},r,{_tt:'nhap'});}));
@@ -32177,8 +32521,8 @@ function _jobReportCargoSummary(rows){
   });
 }
 
-async function _jobReportExport(fmt){
-  const data=_jobReportData();
+async function _jobReportExport(fmt,o){
+  const data=_jobReportData(o);
   if(!data.rows.length){toast('Không có lô hàng khớp bộ lọc','error');return;}
   const sp=data.shipper?(cache.partners[data.shipper]||{}):null;
   if(fmt==='excel')await _jobReportExcel(data,sp);
@@ -32330,7 +32674,7 @@ async function _jobReportExcel(data,sp){
     a.href=url; a.download='JobReport_'+(data.shipper||'All').replace(/[^A-Za-z0-9]/g,'_')+'_'+(data.from||'')+'_'+(data.to||'')+'.xlsx'; a.click();
     URL.revokeObjectURL(url);
     toast('Đã xuất Excel: '+data.rows.length+' dòng');
-    closeOv('jobReportOv');
+    closeOv('jobReportOv');closeOv('lotReportOv');
   }catch(e){toast('Lỗi: '+e.message,'error');}
   setLoading(false);
 }
@@ -32425,7 +32769,7 @@ function _jobReportPdf(data,sp){
 
       doc.save('JobReport_'+(data.shipper||'All').replace(/[^A-Za-z0-9]/g,'_')+'_'+(data.from||'')+'_'+(data.to||'')+'.pdf');
       toast('Đã xuất PDF: '+data.rows.length+' dòng');
-      closeOv('jobReportOv');
+      closeOv('jobReportOv');closeOv('lotReportOv');
     }catch(e){toast('Lỗi PDF: '+e.message,'error');}
     setLoading(false);
   });
@@ -36307,12 +36651,13 @@ function renderSettings(){
       +'<i class="ti ti-chevron-'+(_bkOpen?'up':'down')+'" id="stg_icon_backup" style="font-size:13px;color:var(--text-tertiary)"></i>'
     +'</div>'
     +'<div id="stg_body_backup" style="display:'+(_bkOpen?'block':'none')+';padding:.25rem 1.1rem 1.25rem;border-top:1px solid var(--border-light)">'
-      +'<div style="font-size:12px;color:var(--text-secondary);margin-bottom:.5rem">Xuất toàn bộ dữ liệu (26 nhóm: lô hàng, đối tác, tàu, thu chi, công nợ, lương, tỷ giá, lệnh thanh toán, nghỉ phép, cấu hình, người dùng...) ra file JSON. Khôi phục có xem trước, chọn nhóm, và đối chiếu lại từng document sau khi ghi.</div>'
-      +'<div style="font-size:11px;color:var(--text-tertiary);margin-bottom:.75rem">Không gồm: tài khoản đăng nhập (Firebase Authentication) và file tải lên Firebase Storage — các file này giữ nguyên trên hệ thống, dữ liệu chỉ lưu đường dẫn.</div>'
+      +'<div style="font-size:12px;color:var(--text-secondary);margin-bottom:.5rem"><b>Backup toàn bộ</b> = 1 file .zip gồm dữ liệu Firestore (mọi nhóm: lô hàng, đối tác, tàu, thu chi, công nợ, lương, tỷ giá, cấu hình, người dùng...), <b>toàn bộ file trên Firebase Storage</b> (chứng từ, Debit Note, đính kèm, ảnh đại diện) và <b>danh sách tài khoản đăng nhập</b>. Khi cần, chọn lại file đó ở "Restore từ file..." — app đưa dữ liệu về <b>đúng thời điểm backup</b> và đối chiếu lại từng document.</div>'
+      +'<div style="font-size:11px;color:var(--text-tertiary);margin-bottom:.75rem">Backup nhanh (.json) chỉ gồm dữ liệu Firestore, nhẹ — dùng khi cần lưu nhanh. File backup có thông tin nhạy cảm (lương, ngân hàng, đối tác) nhưng KHÔNG chứa mật khẩu — hãy cất nơi an toàn. Cần deploy functions adminBackupInfo + adminAuthRestore (xem HUONG_DAN) để backup/restore tài khoản; chưa deploy thì phần còn lại vẫn chạy.</div>'
       +'<div id="backupLast" style="font-size:12px;margin-bottom:.75rem;min-height:16px"></div>'
       +'<div style="display:flex;gap:10px;flex-wrap:wrap">'
-        +'<button class="btn pri" onclick="backupAllData()" style="background:#1a4b8c;border-color:#1a4b8c"><i class="ti ti-download"></i> Backup ngay</button>'
-        +'<label class="btn" style="cursor:pointer"><i class="ti ti-upload"></i> Restore từ file...<input type="file" accept=".json" style="display:none" onchange="restoreAllData(this)"/></label>'
+        +'<button class="btn pri" onclick="backupFull()" style="background:#1a4b8c;border-color:#1a4b8c"><i class="ti ti-cloud-download"></i> Backup toàn bộ (Firestore + file + tài khoản)</button>'
+        +'<button class="btn" onclick="backupAllData()"><i class="ti ti-download"></i> Backup nhanh (chỉ dữ liệu .json)</button>'
+        +'<label class="btn" style="cursor:pointer"><i class="ti ti-upload"></i> Restore từ file...<input type="file" id="bkRestoreIn" accept=".zip,.json" multiple style="display:none" onchange="restoreAny(this)"/></label>'
       +'</div>'
       +'<div id="backupStatus" style="margin-top:.75rem;font-size:12px;min-height:20px"></div>'
       +'<div style="margin-top:1.25rem;padding-top:1.25rem;border-top:1px dashed var(--border-light)">'
@@ -36955,19 +37300,22 @@ function _bkCanon(v){
 const _bkEsc=function(x){return String(x==null?'':x).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});};
 
 // Đọc dữ liệu TỪ SERVER (không dùng cache offline → không bao giờ backup thiếu mà không biết)
-async function _bkCollect(names,onProgress){
-  const list=BACKUP_COLLECTIONS.filter(function(c){return !names||names.indexOf(c.name)>=0;});
-  const meta={version:3,appName:'COCOSEA',appBuild:window.APP_BUILD||'',createdAt:new Date().toISOString(),createdBy:(currentUser&&currentUser.email)||'',counts:{},failed:{}};
+async function _bkCollect(names,onProgress,extra){
+  const list=BACKUP_COLLECTIONS.filter(function(c){return !names||names.indexOf(c.name)>=0;})
+    .concat((extra||[]).filter(function(n){return !BACKUP_COLLECTIONS.some(function(c){return c.name===n;});}).map(function(n){return {name:n,label:n,extra:true};}));
+  const meta={version:3,appName:'COCOSEA',appBuild:window.APP_BUILD||'',createdAt:new Date().toISOString(),createdBy:(currentUser&&currentUser.email)||'',counts:{},failed:{},skipped:{},unreadable:{},extraCollections:[]};
   const cols={}; let total=0;
   for(const col of list){
     if(onProgress)onProgress(col);
     try{
       const snap=await db.collection(col.name).get({source:'server'});
       const skip=BACKUP_SKIP_DOCS[col.name]||{};
-      const docs=[];
-      snap.docs.forEach(function(d){ if(skip[d.id])return; docs.push({id:d.id,data:_bkEnc(d.data())}); });
-      cols[col.name]=docs; meta.counts[col.name]=docs.length; total+=docs.length;
+      const docs=[]; let nSkip=0;
+      snap.docs.forEach(function(d){ if(skip[d.id]){nSkip++;return;} docs.push({id:d.id,data:_bkEnc(d.data())}); });
+      cols[col.name]=docs; meta.counts[col.name]=docs.length; total+=docs.length; if(nSkip)meta.skipped[col.name]=nSkip;
+      if(col.extra)meta.extraCollections.push(col.name);
     }catch(e){
+      if(col.extra){ meta.unreadable[col.name]=(e&&e.message)||String(e); continue; }   // nhóm chỉ máy chủ ghi/đọc (nhật ký hệ thống) — không tính là lỗi backup
       cols[col.name]=[]; meta.counts[col.name]=0;
       meta.failed[col.name]=(e&&e.message)||String(e);
       console.warn('Backup lỗi:',col.name,e);
@@ -36975,7 +37323,7 @@ async function _bkCollect(names,onProgress){
   }
   const head=JSON.stringify(meta);
   const parts=[head.slice(0,-1)+',"collections":{'];
-  list.forEach(function(col,i){ parts.push((i?',':'')+JSON.stringify(col.name)+':'+JSON.stringify(cols[col.name])); });
+  list.filter(function(col){return cols[col.name]!==undefined;}).forEach(function(col,i){ parts.push((i?',':'')+JSON.stringify(col.name)+':'+JSON.stringify(cols[col.name])); });
   parts.push('}}');
   return {meta:meta,total:total,blob:new Blob(parts,{type:'application/json;charset=utf-8'}),failedNames:Object.keys(meta.failed)};
 }
@@ -37015,7 +37363,7 @@ async function backupAllData(opts){
     toast('Lỗi backup: '+e.message,'error');
     return null;
   }finally{
-    if(btn&&!opts.silent){btn.disabled=false;btn.innerHTML='<i class="ti ti-download"></i> Backup ngay';}
+    if(btn&&!opts.silent){btn.disabled=false;btn.innerHTML='<i class="ti ti-download"></i> Backup nhanh (chỉ dữ liệu .json)';}
   }
 }
 window.backupAllData=backupAllData;
@@ -37024,11 +37372,11 @@ async function _bkShowLast(){
   const el=g('backupLast'); if(!el)return;
   try{
     const snap=await db.collection('_config').doc('backupMeta').get();
-    if(!snap.exists){el.innerHTML='<span style="color:var(--red)">Chưa có bản backup nào được ghi nhận — hãy bấm "Backup ngay".</span>';return;}
+    if(!snap.exists){el.innerHTML='<span style="color:var(--red)">Chưa có bản backup nào được ghi nhận — hãy bấm "Backup toàn bộ".</span>';return;}
     const m=snap.data()||{}; const days=Math.floor((Date.now()-(m.at||0))/86400000);
     const when=new Date(m.at||0).toLocaleString('vi-VN');
     const late=days>=7;
-    el.innerHTML='<span style="color:'+(late||(m.failed&&m.failed.length)?'var(--red)':'var(--text-secondary)')+'">Backup gần nhất: <b>'+_bkEsc(when)+'</b> ('+(days<=0?'hôm nay':days+' ngày trước')+') · '+(m.total||0)+' documents · '+_bkEsc(m.by||'')+(late?' — <b>đã quá 7 ngày, nên backup lại</b>':'')+((m.failed&&m.failed.length)?' — <b>lần đó thiếu '+m.failed.length+' nhóm</b>':'')+'</span>';
+    el.innerHTML='<span style="color:'+(late||(m.failed&&m.failed.length)?'var(--red)':'var(--text-secondary)')+'">Backup gần nhất: <b>'+_bkEsc(when)+'</b> ('+(days<=0?'hôm nay':days+' ngày trước')+') · '+(m.total||0)+' documents'+(m.full?(' · '+(m.files||0)+' file · '+(m.authUsers||0)+' tài khoản'+((m.parts||1)>1?(' · '+m.parts+' phần'):'')+(m.complete===false?' · <b>chưa đầy đủ</b>':'')):' (backup nhanh — không gồm file/tài khoản)')+' · '+_bkEsc(m.by||'')+(late?' — <b>đã quá 7 ngày, nên backup lại</b>':'')+((m.failed&&m.failed.length)?' — <b>lần đó thiếu '+m.failed.length+' nhóm</b>':'')+'</span>';
   }catch(e){el.innerHTML='<span style="color:var(--text-tertiary)">Không đọc được thông tin backup gần nhất.</span>';}
 }
 window._bkShowLast=_bkShowLast;
@@ -37141,7 +37489,7 @@ window.backupExcelByDate=backupExcelByDate;
 // ─────────── RESTORE (A 3.07): xem trước → chọn nhóm/chế độ → backup an toàn → ghi → ĐỐI CHIẾU từng document ───────────
 function _bkNormalize(backup){
   const ver=backup.version||1, out={};
-  const names=BACKUP_COLLECTIONS.map(function(c){return c.name;});
+  const names=BACKUP_COLLECTIONS.map(function(c){return c.name;}).concat(backup.extraCollections||[]);
   let skipped=0, unknown=[];
   Object.keys(backup.collections||{}).forEach(function(name){
     if(names.indexOf(name)<0){unknown.push(name);return;}
@@ -37186,14 +37534,14 @@ function _bkRstOv(){
 }
 function _bkRstClose(){ const st=window._bkRst; if(st&&st.running){toast('Đang restore — vui lòng chờ hoàn tất','error');return;} const ov=g('bkRstOv'); if(ov)ov.remove(); }
 function _bkRstUpdate(){
-  const any=BACKUP_COLLECTIONS.some(function(c){const el=g('bkc_'+c.name);return el&&el.checked;});
+  const any=_bkColsOf(window._bkRst).some(function(c){const el=g('bkc_'+c.name);return el&&el.checked;})||!!(g('bkStOn')&&g('bkStOn').checked)||!!(g('bkAuOn')&&g('bkAuOn').checked);
   const ack=g('bkAck'), run=g('bkRstGo'); if(run)run.disabled=!(any&&ack&&ack.checked);
 }
 function _bkRstRender(){
   const st=window._bkRst; if(!st)return;
   const ov=_bkRstOv(); const b=st.backup;
   const failed=Object.keys(b.failed||{});
-  const rows=BACKUP_COLLECTIONS.map(function(c){
+  const rows=_bkColsOf(st).map(function(c){
     const n=(st.cols[c.name]||[]).length, inFile=Object.prototype.hasOwnProperty.call(st.cols,c.name);
     const fl=b.failed&&b.failed[c.name];
     const status=fl?'<span style="color:var(--red)">lỗi khi backup — không có dữ liệu</span>':(!inFile?'<span style="color:var(--text-tertiary)">không có trong file</span>':(n?'':'<span style="color:var(--text-tertiary)">trống</span>'));
@@ -37207,6 +37555,7 @@ function _bkRstRender(){
   if(st.ver<3)warn.push('File định dạng cũ (v'+st.ver+') — kiểu ngày giờ Firestore (nếu có) được suy đoán khi khôi phục.');
   if(st.unknown.length)warn.push('Bỏ qua nhóm không nhận diện: '+st.unknown.map(_bkEsc).join(', '));
   if(st.skipped)warn.push('Bỏ qua '+st.skipped+' document thiếu ID/dữ liệu.');
+  if(b.complete===false&&b.warnings&&b.warnings.length)warn.push('Lúc tạo, backup này đã ghi nhận cảnh báo (chưa đầy đủ): '+b.warnings.map(_bkEsc).join(' · '));
   ov.innerHTML='<div style="background:var(--bg-primary,#fff);color:var(--text-primary);border-radius:12px;max-width:760px;width:100%;max-height:90vh;overflow:auto;padding:18px 20px;box-shadow:0 12px 40px rgba(0,0,0,.3)">'
     +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-weight:700;font-size:15px"><i class="ti ti-database-import" style="color:#1a4b8c"></i> Khôi phục dữ liệu từ file backup</div><button class="btn sm" onclick="_bkRstClose()"><i class="ti ti-x"></i></button></div>'
     +'<div id="bkRstBody">'
@@ -37214,13 +37563,16 @@ function _bkRstRender(){
     +(warn.length?'<div style="font-size:12px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(184,134,11,.1);color:#8a6508">'+warn.map(function(w){return '• '+w;}).join('<br>')+'</div>':'')
     +'<div style="font-weight:600;font-size:12.5px;margin:6px 0">1. Chọn nhóm dữ liệu cần khôi phục</div>'
     +'<div style="max-height:260px;overflow:auto;border:1px solid var(--border-light);border-radius:8px"><table style="width:100%;border-collapse:collapse;font-size:12px"><tbody>'+rows+'</tbody></table></div>'
+    +_bkRstFullOptionsHtml(st)
     +'<div style="font-weight:600;font-size:12.5px;margin:12px 0 4px">2. Chế độ</div>'
-    +'<label style="display:block;font-size:12px;margin-bottom:3px"><input type="radio" name="bkMode" value="merge" checked style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> <b>Gộp (an toàn, khuyên dùng)</b> — ghi đè document trùng ID bằng bản trong file, GIỮ NGUYÊN document hiện có mà file không có.</label>'
-    +'<label style="display:block;font-size:12px"><input type="radio" name="bkMode" value="replace" style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> <b>Thay thế hoàn toàn</b> — như Gộp, rồi XÓA document hiện có mà file không có (đưa dữ liệu về đúng thời điểm backup). Không áp dụng cho Người dùng / Hồ sơ / Tên đăng nhập / Thiết bị / Cấu hình.</label>'
+    +'<label style="display:block;font-size:12px;margin-bottom:3px"><input type="radio" name="bkMode" value="merge" '+(st.full?'':'checked')+' style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> <b>Gộp (an toàn, khuyên dùng)</b> — ghi đè document trùng ID bằng bản trong file, GIỮ NGUYÊN document hiện có mà file không có.</label>'
+    +'<label style="display:block;font-size:12px"><input type="radio" name="bkMode" value="replace" '+(st.full?'checked':'')+' style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> <b>Thay thế hoàn toàn</b> — như Gộp, rồi XÓA document hiện có mà file không có (đưa dữ liệu về đúng thời điểm backup). '+(st.full?'Nhóm Người dùng / Hồ sơ / Tên đăng nhập / Cấu hình tùy ô bên dưới; Thiết bị &amp; lượt quét AI luôn giữ nguyên.':'Không áp dụng cho Người dùng / Hồ sơ / Tên đăng nhập / Thiết bị / Cấu hình.')+'</label>'
+    +_bkRstIdentHtml(st)
     +'<div style="font-weight:600;font-size:12.5px;margin:12px 0 4px">3. An toàn</div>'
     +'<label style="display:block;font-size:12px"><input type="checkbox" id="bkSafe" checked style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> Tự tải về bản backup dữ liệu HIỆN TẠI của các nhóm đã chọn trước khi ghi (để quay lại nếu restore nhầm)</label>'
     +'<label style="display:block;font-size:12px;margin-top:4px"><input type="checkbox" id="bkAck" onchange="_bkRstUpdate()" style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> Tôi hiểu thao tác này ghi đè dữ liệu hiện tại; mọi người nên thoát hệ thống trong lúc khôi phục.</label>'
-    +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">Lưu ý: file backup KHÔNG gồm tài khoản đăng nhập (Firebase Authentication) và file tải lên Firebase Storage (ảnh/chứng từ) — chúng giữ nguyên trên hệ thống; dữ liệu chỉ lưu đường dẫn tới các file đó.</div>'
+    +(st.full?'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">Thứ tự khôi phục: file Storage → dữ liệu Firestore → tài khoản đăng nhập. Sau khi xong, mọi người nên tải lại app (Ctrl+F5).</div>'
+      :'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">Lưu ý: file .json này (backup nhanh) KHÔNG gồm tài khoản đăng nhập (Firebase Authentication) và file tải lên Firebase Storage (ảnh/chứng từ) — chúng giữ nguyên trên hệ thống; dữ liệu chỉ lưu đường dẫn tới các file đó. Dùng "Backup toàn bộ" (.zip) để có đủ.</div>')
     +'<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="_bkRstClose()">Hủy</button><button class="btn pri" id="bkRstGo" disabled onclick="_bkRstRun()"><i class="ti ti-database-import"></i> Bắt đầu khôi phục</button></div>'
     +'</div></div>';
 }
@@ -37228,10 +37580,12 @@ window._bkRstUpdate=_bkRstUpdate; window._bkRstClose=_bkRstClose; window._bkRstR
 
 async function _bkRstRun(){
   const st=window._bkRst; if(!st||st.running)return;
-  const sel=BACKUP_COLLECTIONS.filter(function(c){const el=g('bkc_'+c.name);return el&&el.checked&&(st.cols[c.name]||[]).length;});
-  if(!sel.length)return;
+  const sel=_bkColsOf(st).filter(function(c){const el=g('bkc_'+c.name);return el&&el.checked&&(st.cols[c.name]||[]).length;});
+  const doSt=!!(st.full&&g('bkStOn')&&g('bkStOn').checked), doAu=!!(st.full&&g('bkAuOn')&&g('bkAuOn').checked), ident=!!(g('bkIdent')&&g('bkIdent').checked);
+  if(!sel.length&&!doSt&&!doAu)return;
   const modeEl=document.querySelector('input[name="bkMode"]:checked'); const mode=modeEl?modeEl.value:'merge';
-  const safe=!!(g('bkSafe')&&g('bkSafe').checked);
+  const safe=!!(g('bkSafe')&&g('bkSafe').checked)&&sel.length>0;
+  let sRes=null, aRes=null; window._bkBusy=true;
   st.running=true;
   const body=g('bkRstBody');
   const prog=function(t){ if(body)body.innerHTML='<div style="padding:24px 8px;text-align:center;font-size:13px"><i class="ti ti-loader ti-spin" style="font-size:22px;color:#1a4b8c"></i><div style="margin-top:10px">'+t+'</div><div style="margin-top:6px;font-size:11px;color:var(--text-tertiary)">Không đóng cửa sổ này.</div></div>'; };
@@ -37242,8 +37596,13 @@ async function _bkRstRun(){
       const sb=await backupAllData({silent:true,prefix:'TRUOC_RESTORE_',names:sel.map(function(c){return c.name;})});
       if(!sb||sb.failedNames.length){
         const okGo=confirm('Bản backup an toàn '+(sb?('thiếu '+sb.failedNames.length+' nhóm ('+sb.failedNames.join(', ')+')'):'không tạo được')+'.\n\nVẫn tiếp tục khôi phục?');
-        if(!okGo){st.running=false;_bkRstRender();return;}
+        if(!okGo){st.running=false;window._bkBusy=false;_bkRstRender();return;}
       }
+    }
+    if(doSt){   // 1) file Storage trước — URL file đổi (nếu phải tải lên lại) sẽ được cập nhật vào dữ liệu trước khi ghi
+      sRes=await _bkRstStorage(st,prog);
+      const mk=Object.keys(sRes.map);
+      if(mk.length)sel.forEach(function(c){ (st.cols[c.name]||[]).forEach(function(d){ d.data=_bkMapUrls(d.data,sRes.map,mk); }); });
     }
     for(const col of sel){
       const name=col.name, docs=st.cols[name];
@@ -37267,12 +37626,12 @@ async function _bkRstRun(){
         batch.set(db.collection(name).doc(d.id),d.data); pending.push(d); bytes+=d.sz;
       }
       await flush();
-      if(mode==='replace'&&!BACKUP_NO_DELETE[name]){
+      if(mode==='replace'&&(!BACKUP_NO_DELETE[name]||(ident&&BK_IDENT_OK[name]))){
         prog('Đang dọn document thừa: <b>'+_bkEsc(col.label)+'</b>...');
         const ids={}; docs.forEach(function(d){ids[d.id]=1;});
         const skip=BACKUP_SKIP_DOCS[name]||{};
         const cur=await db.collection(name).get({source:'server'});
-        const extra=cur.docs.filter(function(d){return !ids[d.id]&&!skip[d.id];});
+        const extra=cur.docs.filter(function(d){return !ids[d.id]&&!skip[d.id]&&!_bkMine(name,d);});
         for(let i=0;i<extra.length;i+=400){
           const bt=db.batch(); const chunk=extra.slice(i,i+400);
           chunk.forEach(function(d){bt.delete(db.collection(name).doc(d.id));});
@@ -37290,11 +37649,14 @@ async function _bkRstRun(){
         if(got[d.id]===_bkCanon(_bkEnc(d.data)))r.verified++; else r.mismatch.push(d.id);
       });
     }
-    try{ await fsSet('_config','restoreLog',{at:Date.now(),by:(currentUser&&currentUser.email)||'',file:st.file,mode:mode,fileCreatedAt:st.backup.createdAt||'',collections:sel.map(function(c){return c.name;}),summary:Object.keys(res).map(function(k){return k+':'+res[k].written+'/'+res[k].file;})}); }catch(e){}
-    st.running=false;
+    if(doAu){ aRes=await _bkRstAuth(st,prog); }   // 3) tài khoản đăng nhập (sau Firestore để đặt được pwResetAt trong hồ sơ users)
+    try{ await fsSet('_config','restoreLog',{at:Date.now(),by:(currentUser&&currentUser.email)||'',file:st.file,mode:mode,full:!!st.full,storage:sRes?{uploaded:sRes.uploaded,skipped:sRes.skipped,failed:sRes.failed.length}:null,auth:aRes?{created:aRes.created.length,errors:aRes.errors.length}:null,fileCreatedAt:st.backup.createdAt||'',collections:sel.map(function(c){return c.name;}),summary:Object.keys(res).map(function(k){return k+':'+res[k].written+'/'+res[k].file;})}); }catch(e){}
+    st.running=false; window._bkBusy=false;
+    window._bkRstExtra=_bkRstExtraHtml(sRes,aRes);
+    window._bkRstExtraBad=((sRes&&sRes.failed.length)||(aRes&&(aRes.errors.length||aRes.conflicts.length||aRes.callErr)))?1:0;
     _bkRstResult(res,mode);
   }catch(e){
-    console.error('Restore lỗi',e); st.running=false;
+    console.error('Restore lỗi',e); st.running=false; window._bkBusy=false;
     if(body)body.innerHTML='<div style="padding:16px;color:var(--red);font-size:13px">✗ Restore bị dừng giữa chừng: '+_bkEsc(e.message)+'<br><br>Một phần dữ liệu có thể đã được ghi. Có thể chạy lại restore với cùng file (an toàn, vì ghi theo ID).</div><div style="text-align:right"><button class="btn" onclick="_bkRstClose()">Đóng</button></div>';
     toast('Restore lỗi: '+e.message,'error');
   }
@@ -37312,12 +37674,386 @@ function _bkRstResult(res,mode){
       +'<td style="padding:5px 6px;font-size:11.5px;color:'+(issues?'var(--red)':'var(--green)')+'">'+(issues?('⚠ '+(r.missing?r.missing+' thiếu · ':'')+(r.mismatch.length?r.mismatch.length+' lệch ('+r.mismatch.slice(0,3).map(_bkEsc).join(', ')+(r.mismatch.length>3?'…':'')+') ':'')+(r.failed.length?'· lỗi ghi: '+_bkEsc(r.failed[0].id)+' — '+_bkEsc(r.failed[0].msg):'')):'✓ khớp '+r.verified+'/'+r.file)+'</td></tr>';
   }).join('');
   body.innerHTML='<div style="font-size:13px;margin-bottom:10px;padding:9px 11px;border-radius:8px;font-weight:600;background:'+(bad?'rgba(198,40,40,.08)':'rgba(15,110,86,.08)')+';color:'+(bad?'#C62828':'var(--green)')+'">'
-    +(bad?('⚠ Restore xong nhưng còn '+bad+' document chưa khớp — xem bảng bên dưới'):('✓ Restore hoàn tất — đã đối chiếu lại từ máy chủ: '+okAll+'/'+fileAll+' documents khớp 100% với file backup'))+'</div>'
+    +(bad?('⚠ Restore xong nhưng còn '+bad+' document chưa khớp — xem bảng bên dưới'):(window._bkRstExtraBad?('⚠ Dữ liệu Firestore khớp 100% ('+okAll+'/'+fileAll+') nhưng còn mục cần xem ở dưới (file Storage / tài khoản)'):('✓ Restore hoàn tất — đã đối chiếu lại từ máy chủ: '+okAll+'/'+fileAll+' documents khớp 100% với file backup'+(window._bkRstExtra?' (kèm file Storage & tài khoản)':''))))+'</div>'
     +'<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="text-align:left;border-bottom:1px solid var(--border-light)"><th style="padding:5px 6px">Nhóm</th><th style="padding:5px 6px;text-align:right">Trong file</th><th style="padding:5px 6px;text-align:right">Đã ghi</th>'+(mode==='replace'?'<th style="padding:5px 6px;text-align:right">Đã xóa</th>':'')+'<th style="padding:5px 6px;text-align:right">Lỗi ghi</th><th style="padding:5px 6px">Đối chiếu</th></tr></thead><tbody>'+rows+'</tbody></table>'
+    +(window._bkRstExtra||'')
     +'<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">Nếu người khác đang dùng hệ thống trong lúc restore, vài document có thể lệch do họ vừa sửa. Chạy lại restore với cùng file là an toàn.</div>'
     +'<div style="text-align:right;margin-top:12px"><button class="btn pri" onclick="location.reload()"><i class="ti ti-refresh"></i> Tải lại ứng dụng</button></div>';
-  toast(bad?('Restore xong, còn '+bad+' document chưa khớp'):'Restore hoàn tất — đã đối chiếu khớp','' );
+  toast(bad?('Restore xong, còn '+bad+' document chưa khớp'):(window._bkRstExtraBad?'Restore xong — còn mục cần xem':'Restore hoàn tất — đã đối chiếu khớp'),'' );
   window._bkLastResult=res;
+}
+// Document của CHÍNH admin đang restore — không bao giờ bị xóa ở chế độ Thay thế (tránh tự khóa mình khỏi hệ thống)
+function _bkMine(name,d){
+  const uid=currentUser&&currentUser.uid, em=String((currentUser&&currentUser.email)||'').toLowerCase(), key=em.replace(/\./g,'_');
+  if(name==='users'||name==='profiles'){ const x=d.data()||{}; return d.id===uid||d.id===key||x.uid===uid||String(x.email||'').toLowerCase()===em; }
+  if(name==='usernameMap'){ const x=d.data()||{}; return x.uid===uid||String(x.email||'').toLowerCase()===em; }
+  return false;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  A 3.30 — BACKUP / RESTORE TOÀN BỘ: Firestore + file Firebase Storage + tài khoản đăng nhập (Auth)
+//  File backup = .zip (nhiều phần nếu quá lớn):  manifest.json · firestore.json · auth.json · storage/<đường dẫn file>
+//  Restore = chọn lại file .zip trong Cài đặt → Dữ liệu & Sao lưu: ghi lại Firestore đúng như lúc backup (chế độ Thay thế),
+//  tải lại file Storage còn thiếu/khác, tạo lại tài khoản Auth bị xóa. File .json cũ (backup nhanh) vẫn restore được.
+// ═══════════════════════════════════════════════════════════════════════════════
+const BK_PART_BYTES=400*1048576;            // mỗi phần zip tối đa ~400 MB file đính kèm
+const BK_STORAGE_PREFIXES=['avatars','partner-files','calendar-attachments','dn-uploads','lot-docs','vessel-attachments']; // dự phòng nếu Rules không cho liệt kê từ gốc
+const BK_IDENT_OK={users:1,profiles:1,usernameMap:1,_config:1};   // nhóm định danh/cấu hình được đưa về đúng thời điểm backup khi người dùng chọn
+function _bkIsAdmin(){return !!(currentProfile&&currentProfile.role==='admin');}
+function _bkMB(b){b=+b||0; return b>=1073741824?(b/1073741824).toFixed(2)+' GB':(b/1048576).toFixed(b>=10485760?0:1)+' MB';}
+function _bkFnErr(e){
+  const c=String((e&&e.code)||''), m=String((e&&e.message)||e||'').trim();
+  if(/not-found/i.test(c)||(/internal|unavailable/i.test(c)&&/^(internal|unavailable|not_found|failed to fetch)?$/i.test(m)))return 'function chưa được deploy hoặc không gọi được';
+  if(/permission-denied/.test(c))return 'chỉ Admin được dùng';
+  return (c?c.replace('functions/','')+': ':'')+m;
+}
+function _bkFnCall(name,data,timeout){
+  const fn=firebase.app().functions('asia-southeast1').httpsCallable(name,{timeout:timeout||120000});
+  return fn(data||{}).then(function(r){return r.data;});
+}
+function _bkColsOf(st){
+  const extra=(st&&st.extra)||[];
+  return BACKUP_COLLECTIONS.concat(extra.filter(function(n){return !BACKUP_COLLECTIONS.some(function(c){return c.name===n;});}).map(function(n){return {name:n,label:n+' (nhóm bổ sung)'};}));
+}
+
+// ── Cửa sổ tiến trình dùng chung cho Backup toàn bộ ──
+function _bkPgOpen(title){
+  window._bkCancel=false;
+  let ov=g('bkPgOv'); if(ov)ov.remove();
+  ov=document.createElement('div'); ov.id='bkPgOv';
+  ov.style.cssText='position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px';
+  ov.innerHTML='<div style="background:var(--bg-primary,#fff);color:var(--text-primary);border-radius:12px;max-width:640px;width:100%;max-height:90vh;display:flex;flex-direction:column;padding:18px 20px;box-shadow:0 12px 40px rgba(0,0,0,.3)">'
+    +'<div style="font-weight:700;font-size:15px;margin-bottom:10px"><i class="ti ti-database-export" style="color:#1a4b8c"></i> '+_bkEsc(title)+'</div>'
+    +'<div id="bkPgTxt" style="font-size:12.5px;margin-bottom:8px;min-height:18px"></div>'
+    +'<div style="height:8px;border-radius:5px;background:var(--bg-secondary,#eee);overflow:hidden"><div id="bkPgBar" style="height:100%;width:0;background:#1a4b8c;transition:width .25s"></div></div>'
+    +'<div id="bkPgLog" style="margin-top:10px;font-size:11.5px;line-height:1.5;overflow:auto;max-height:38vh;color:var(--text-secondary)"></div>'
+    +'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn" id="bkPgBtn" onclick="_bkPgBtn()">Hủy</button></div>'
+    +'</div>';
+  document.body.appendChild(ov);
+  return {
+    set:function(t,pct){const a=g('bkPgTxt'),b=g('bkPgBar'); if(a)a.innerHTML=t; if(b&&pct!=null)b.style.width=Math.max(0,Math.min(100,pct))+'%';},
+    log:function(h,col){const l=g('bkPgLog'); if(!l)return; const d=document.createElement('div'); if(col)d.style.color=col; d.innerHTML=h; l.appendChild(d); l.scrollTop=l.scrollHeight;},
+    done:function(){const b=g('bkPgBtn'); if(b){b.textContent='Đóng'; b.className='btn pri'; b.dataset.done='1';}}
+  };
+}
+function _bkPgBtn(){
+  const b=g('bkPgBtn');
+  if(b&&b.dataset.done){const ov=g('bkPgOv'); if(ov)ov.remove(); return;}
+  window._bkCancel=true; if(b){b.disabled=true;b.textContent='Đang hủy...';}
+}
+window._bkPgBtn=_bkPgBtn;
+function _bkChk(){ if(window._bkCancel){const e=new Error('Đã hủy theo yêu cầu'); e.cancelled=true; throw e;} }
+async function _bkPool(items,n,fn){
+  let i=0; const run=async function(){ while(i<items.length){ _bkChk(); const k=i++; await fn(items[k],k); } };
+  await Promise.all(Array.from({length:Math.min(n,items.length)||1},run));
+}
+async function _bkFetchBytes(url,expect){
+  let lastErr;
+  for(let attempt=0;attempt<3;attempt++){
+    let res;
+    try{ res=await fetch(url); }
+    catch(e){ const er=new Error('Trình duyệt chặn tải file từ Firebase Storage (CORS) hoặc mất mạng'); er.isCors=true; throw er; }
+    if(!res.ok){ lastErr=new Error('HTTP '+res.status); if(res.status>=500||res.status===429){await new Promise(function(r){setTimeout(r,800*(attempt+1));});continue;} throw lastErr; }
+    const buf=await res.arrayBuffer();
+    if(expect&&buf.byteLength!==expect){ lastErr=new Error('kích thước tải về '+buf.byteLength+' ≠ '+expect); continue; }
+    return buf;
+  }
+  throw lastErr||new Error('không tải được');
+}
+
+// Liệt kê MỌI file trên Storage (từ gốc; nếu Rules không cho liệt kê gốc thì thử từng thư mục đã biết)
+async function _bkListStorage(onProgress){
+  const items=[], failed=[];
+  const walk=async function(ref){
+    _bkChk();
+    let res;
+    try{ res=await ref.listAll(); }
+    catch(e){ failed.push({path:ref.fullPath||'/',msg:(e&&e.message)||String(e)}); return false; }
+    res.items.forEach(function(it){items.push(it);});
+    if(onProgress)onProgress(items.length);
+    for(const p of res.prefixes){ await walk(p); }
+    return true;
+  };
+  const rootOk=await walk(storage.ref());
+  if(!rootOk){
+    failed.length=0;
+    for(const p of BK_STORAGE_PREFIXES){ await walk(storage.ref().child(p)); }
+  }
+  return {items:items,failed:failed};
+}
+
+async function backupFull(){
+  if(!_bkIsAdmin()){toast('Chỉ Admin mới được sao lưu dữ liệu','error');return null;}
+  if(window._bkBusy){toast('Đang có tác vụ sao lưu/khôi phục khác — vui lòng chờ','error');return null;}
+  window._bkBusy=true;
+  const pg=_bkPgOpen('Backup toàn bộ dữ liệu');
+  const stamp=_bkStamp(), warn=[]; let incomplete=false;
+  try{
+    pg.set('Đang chuẩn bị...',1);
+    await _cdLibZip();
+    // 1) Thông tin từ máy chủ: tài khoản Auth + danh sách/số lượng collection thật
+    pg.set('Đang đọc danh sách tài khoản đăng nhập & các nhóm dữ liệu từ máy chủ...',3);
+    let info=null, infoErr='';
+    try{ info=await _bkFnCall('adminBackupInfo',{},120000); }catch(e){ infoErr=_bkFnErr(e); }
+    if(!info){ incomplete=true; warn.push('Chưa lấy được danh sách tài khoản đăng nhập ('+infoErr+') → file backup KHÔNG có tài khoản Auth và chưa đối chiếu được số lượng document. Hãy deploy function adminBackupInfo rồi backup lại.'); pg.log('⚠ '+_bkEsc(warn[warn.length-1]),'#C62828'); }
+    else pg.log('✓ Tài khoản đăng nhập: '+info.users.length+' · nhóm dữ liệu trên máy chủ: '+info.collections.length);
+    const known={}; BACKUP_COLLECTIONS.forEach(function(c){known[c.name]=1;});
+    const extra=info?info.collections.filter(function(n){return !known[n];}):[];
+
+    // 2) Liệt kê file Storage
+    pg.set('Đang liệt kê file trên Firebase Storage...',6);
+    const lst=await _bkListStorage(function(n){pg.set('Đang liệt kê file trên Firebase Storage... '+n+' file',6);});
+    if(lst.failed.length){ incomplete=true; const m='Không liệt kê được thư mục Storage: '+lst.failed.map(function(f){return f.path;}).join(', ')+' (kiểm tra Storage Rules cho phép Admin đọc).'; warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
+    const metas=[]; const stFailed=[];
+    await _bkPool(lst.items,6,async function(it,k){
+      try{
+        const md=await it.getMetadata(); const url=await it.getDownloadURL();
+        metas.push({path:it.fullPath,size:+md.size||0,contentType:md.contentType||'',md5:md.md5Hash||'',updated:md.updated||'',customMetadata:md.customMetadata||null,url:url});
+      }catch(e){ stFailed.push({path:it.fullPath,msg:(e&&e.message)||String(e)}); }
+      if(k%20===0)pg.set('Đang đọc thông tin file Storage... '+metas.length+'/'+lst.items.length,7);
+    });
+    metas.sort(function(a,b){return a.path<b.path?-1:1;});
+    const totalBytes=metas.reduce(function(s,m){return s+m.size;},0);
+    pg.log('✓ File Storage: '+metas.length+' file · '+_bkMB(totalBytes));
+
+    // 3) Thử tải 1 file trước — nếu bị chặn CORS thì báo ngay, khỏi chờ hết rồi mới biết
+    let storageOn=true;
+    if(metas.length){
+      try{ const probe=metas.filter(function(m){return m.size>0;}).sort(function(a,b){return a.size-b.size;})[0]; if(probe)await _bkFetchBytes(probe.url,probe.size); }
+      catch(e){
+        if(e.cancelled)throw e;
+        if(e.isCors){
+          const go=confirm('Không tải được file từ Firebase Storage: '+e.message+'.\n\nCần cấu hình CORS cho bucket (xem HUONG_DAN.md, bước CORS).\n\nBấm OK để backup TIẾP phần dữ liệu + tài khoản (KHÔNG có file Storage).\nBấm Cancel để dừng.');
+          if(!go){ const er=new Error('Đã dừng — chưa cấu hình CORS cho Storage'); er.cancelled=true; throw er; }
+          storageOn=false; incomplete=true; warn.push('KHÔNG có file Storage trong backup này (trình duyệt bị chặn CORS).');
+        }
+      }
+    }
+
+    // 4) Firestore
+    const colNames=BACKUP_COLLECTIONS.map(function(c){return c.name;});
+    const fsRes=await _bkCollect(null,function(col){pg.set('Đang đọc dữ liệu Firestore: '+_bkEsc(col.label)+'...',10+Math.round(15*(colNames.indexOf(col.name)+1)/(colNames.length+1)));},extra);
+    if(fsRes.failedNames.length){ incomplete=true; const m=fsRes.failedNames.length+' nhóm Firestore đọc lỗi: '+fsRes.failedNames.join(', '); warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
+    pg.log('✓ Firestore: '+fsRes.total+' documents / '+Object.keys(fsRes.meta.counts).length+' nhóm');
+    const unread=Object.keys(fsRes.meta.unreadable||{});
+    if(unread.length){ const m='Nhóm chỉ máy chủ đọc được (không nằm trong backup): '+unread.join(', ')+' — thường là nhật ký hệ thống do Cloud Function ghi.'; pg.log('ℹ '+_bkEsc(m)); }
+    // Đối chiếu số document với máy chủ
+    const mismatch=[];
+    if(info&&info.counts){
+      Object.keys(fsRes.meta.counts).forEach(function(n){
+        const srv=info.counts[n]; if(srv==null)return;
+        const have=fsRes.meta.counts[n]+((fsRes.meta.skipped||{})[n]||0);
+        if(have!==srv)mismatch.push(n+': máy chủ '+srv+' / backup '+have);
+      });
+    }
+    if(mismatch.length){ incomplete=true; const m='Số document KHÔNG khớp với máy chủ ('+mismatch.join('; ')+') — có thể do người khác đang sửa dữ liệu lúc backup; nên backup lại.'; warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
+    else if(info)pg.log('✓ Số document khớp với máy chủ ở mọi nhóm');
+
+    // 5) Chia phần & đóng gói
+    const filesToPack=storageOn?metas:[];
+    const parts=[[]]; let cur=0;
+    filesToPack.forEach(function(m){ if(cur>0&&cur+m.size>BK_PART_BYTES){parts.push([]);cur=0;} parts[parts.length-1].push(m); cur+=m.size; });
+    const N=parts.length;
+    filesToPack.forEach(function(m){m.part=0;}); parts.forEach(function(arr,i){arr.forEach(function(m){m.part=i+1;});});
+    const baseName='COCOSEA_FULL_'+stamp;
+    const nameOf=function(i){return N===1?baseName+'.zip':baseName+'_part'+i+'of'+N+'.zip';};
+    const order=[]; for(let i=2;i<=N;i++)order.push(i); order.push(1);   // phần 1 (có manifest) làm cuối để ghi được kết quả tải file
+    let doneBytes=0; const packFailed=[]; const sizes=[];
+    const baseTxt=totalBytes||1;
+    const packPart=async function(pi){
+      const zip=new JSZip(); const arr=parts[pi-1];
+      zip.file('part.json',JSON.stringify({part:pi,of:N,stamp:stamp}));
+      await _bkPool(arr,4,async function(m){
+        pg.set('Đang tải file Storage → '+nameOf(pi)+'<br><span style="font-size:11px;color:var(--text-tertiary)">'+_bkEsc(m.path)+'</span>',28+Math.round(60*doneBytes/baseTxt));
+        try{ const buf=await _bkFetchBytes(m.url,m.size); zip.file('storage/'+m.path,buf,{binary:true,compression:'STORE'}); }
+        catch(e){ if(e.cancelled)throw e; packFailed.push({path:m.path,msg:e.message}); m.failed=true; }
+        doneBytes+=m.size;
+      });
+      if(pi===1){
+        const man={
+          format:'cocosea-full-backup',version:4,createdAt:new Date().toISOString(),createdBy:(currentUser&&currentUser.email)||'',appBuild:window.APP_BUILD||'',stamp:stamp,parts:N,
+          firestore:{file:'firestore.json',total:fsRes.total,counts:fsRes.meta.counts,failed:fsRes.meta.failed,skipped:fsRes.meta.skipped||{},extraCollections:fsRes.meta.extraCollections||[],unreadable:fsRes.meta.unreadable||{},serverCounts:info?info.counts:null},
+          auth:{ok:!!info,error:infoErr,count:info?info.users.length:0,file:'auth.json'},
+          storage:{ok:storageOn&&!lst.failed.length&&!stFailed.length&&!packFailed.length,count:filesToPack.length-packFailed.length,totalBytes:totalBytes,
+            files:filesToPack.filter(function(m){return !m.failed;}).map(function(m){return {path:m.path,size:m.size,contentType:m.contentType,md5:m.md5,updated:m.updated,customMetadata:m.customMetadata,url:m.url,part:m.part};}),
+            failed:lst.failed.concat(stFailed,packFailed),skippedByCors:!storageOn},
+          complete:false,warnings:warn
+        };
+        man.complete=!incomplete&&!packFailed.length&&!stFailed.length&&!lst.failed.length&&storageOn;
+        zip.file('manifest.json',JSON.stringify(man,null,1),{compression:'DEFLATE'});
+        zip.file('firestore.json',fsRes.blob,{compression:'DEFLATE'});
+        zip.file('auth.json',JSON.stringify({users:info?info.users:[],note:'Không chứa mật khẩu. Restore sẽ tạo lại tài khoản bị mất với mật khẩu ngẫu nhiên; Admin đặt lại mật khẩu bằng nút chìa khóa ở Cài đặt → Người dùng.'}),{compression:'DEFLATE'});
+        zip.file('README.txt','COCOSEA — backup toàn bộ ('+stamp+')\r\nĐể khôi phục: mở app → Cài đặt → Dữ liệu & Sao lưu → "Restore từ file..." rồi chọn TẤT CẢ các file COCOSEA_FULL_'+stamp+'*.zip.\r\nKhông sửa tên/nội dung file. Bảo quản như dữ liệu mật (có lương, ngân hàng, đối tác).\r\n');
+        window._bkManifest=man;
+      }
+      pg.set('Đang nén '+nameOf(pi)+'...',90);
+      const blob=await zip.generateAsync({type:'blob',compression:'STORE',streamFiles:true});
+      sizes.push(blob.size);
+      _bkDownload(blob,nameOf(pi));
+      await new Promise(function(r){setTimeout(r,900);});
+    };
+    for(const pi of order){ await packPart(pi); }
+    if(packFailed.length){ incomplete=true; const m=packFailed.length+' file Storage tải lỗi: '+packFailed.slice(0,3).map(function(f){return f.path+' ('+f.msg+')';}).join('; ')+(packFailed.length>3?'…':''); warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
+    if(stFailed.length){ incomplete=true; const m=stFailed.length+' file Storage không đọc được thông tin: '+stFailed.slice(0,3).map(function(f){return f.path;}).join(', '); warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
+    const man=window._bkManifest||{};
+    const complete=!!man.complete;
+    const totalSz=sizes.reduce(function(s,x){return s+x;},0);
+    pg.set(complete?'<b style="color:#0F6E56">✓ Backup đầy đủ — đã tải về '+N+' file</b>':'<b style="color:#C62828">⚠ Backup CHƯA ĐẦY ĐỦ — xem cảnh báo bên dưới</b>',100);
+    pg.log('Đã tạo '+N+' file ('+_bkMB(totalSz)+'): '+Array.from({length:N},function(_,i){return '<b>'+nameOf(i+1)+'</b>';}).join(', ')+'. Lưu cả '+N+' file cùng nhau ở nơi an toàn.');
+    try{ await fsSet('_config','backupMeta',{at:Date.now(),by:(currentUser&&currentUser.email)||'',total:fsRes.total,failed:fsRes.failedNames,sizeMB:+(totalSz/1048576).toFixed(2),file:nameOf(1),full:true,files:(man.storage&&man.storage.count)||0,authUsers:(man.auth&&man.auth.count)||0,parts:N,complete:complete}); _bkShowLast(); }catch(e){}
+    const st=g('backupStatus'); if(st)st.innerHTML=complete?'<span style="color:var(--green)">✓ Backup toàn bộ hoàn tất: '+fsRes.total+' documents · '+((man.storage&&man.storage.count)||0)+' file · '+((man.auth&&man.auth.count)||0)+' tài khoản · '+_bkMB(totalSz)+'</span>':'<span style="color:var(--red)">⚠ Backup chưa đầy đủ: '+warn.map(_bkEsc).join(' · ')+'</span>';
+    toast(complete?'Backup toàn bộ hoàn tất':'Backup chưa đầy đủ — xem cảnh báo','' );
+    pg.done();
+    return man;
+  }catch(e){
+    pg.set('<b style="color:#C62828">✗ '+_bkEsc(e.cancelled?e.message:('Lỗi backup: '+e.message))+'</b>',100);
+    if(!e.cancelled)console.error('backupFull lỗi',e);
+    pg.done(); return null;
+  }finally{ window._bkBusy=false; }
+}
+window.backupFull=backupFull;
+
+// ── Restore: chọn 1 hoặc nhiều file (.zip nhiều phần / .json cũ) ──
+async function restoreAny(input){
+  const files=Array.from(input.files||[]); input.value='';
+  if(!files.length)return;
+  if(!_bkIsAdmin()){toast('Chỉ Admin mới được khôi phục dữ liệu','error');return;}
+  const zips=files.filter(function(f){return /\.zip$/i.test(f.name);});
+  const jsons=files.filter(function(f){return /\.json$/i.test(f.name);});
+  if(zips.length&&jsons.length){toast('Chọn hoặc các file .zip của cùng 1 bản backup, hoặc 1 file .json — không trộn lẫn','error');return;}
+  if(jsons.length){ if(jsons.length>1){toast('Chỉ chọn 1 file .json','error');return;} return restoreAllData({files:[jsons[0]],value:''}); }
+  if(!zips.length){toast('Hãy chọn file backup (.zip hoặc .json)','error');return;}
+  return restoreFull(zips);
+}
+window.restoreAny=restoreAny;
+
+function _bkPartNo(f){ const m=/_part(\d+)of(\d+)/i.exec(f.name); return m?{part:+m[1],of:+m[2]}:null; }
+async function restoreFull(zips){
+  if(window._bkBusy){toast('Đang có tác vụ sao lưu/khôi phục khác','error');return;}
+  window._bkBusy=true;
+  const pg=_bkPgOpen('Đang đọc file backup');
+  try{
+    pg.set('Đang tải thư viện giải nén...',3); await _cdLibZip();
+    // Tìm phần chứa manifest.json (thường là phần 1)
+    const ordered=zips.slice().sort(function(a,b){const pa=_bkPartNo(a),pb=_bkPartNo(b);return (pa?pa.part:1)-(pb?pb.part:1);});
+    let manifest=null, fsText=null, authJson=null; const partFile={};
+    for(let i=0;i<ordered.length;i++){
+      const f=ordered[i]; pg.set('Đang đọc '+_bkEsc(f.name)+'...',10+Math.round(60*i/ordered.length));
+      let z; try{ z=await JSZip.loadAsync(f,{checkCRC32:true}); }catch(e){ throw new Error('File '+f.name+' không đọc được ('+e.message+') — file có thể bị hỏng hoặc tải chưa xong'); }
+      const pj=z.file('part.json'); let pno=1;
+      if(pj){ try{ pno=JSON.parse(await pj.async('string')).part||1; }catch(e){} } else { const p=_bkPartNo(f); pno=p?p.part:1; }
+      partFile[pno]=f;
+      const mf=z.file('manifest.json');
+      if(mf&&!manifest){
+        manifest=JSON.parse(await mf.async('string'));
+        const ff=z.file('firestore.json'); if(!ff)throw new Error('Thiếu firestore.json trong file backup');
+        fsText=await ff.async('string');
+        const af=z.file('auth.json'); authJson=af?JSON.parse(await af.async('string')):{users:[]};
+      }
+      z=null;
+    }
+    if(!manifest||manifest.format!=='cocosea-full-backup')throw new Error('Không tìm thấy phần chính của backup (manifest.json) — hãy chọn đủ các file .zip, gồm cả phần 1');
+    const backup=JSON.parse(fsText); fsText=null;
+    backup.createdAt=manifest.createdAt; backup.createdBy=manifest.createdBy; backup.appBuild=manifest.appBuild;
+    backup.counts=(manifest.firestore&&manifest.firestore.counts)||backup.counts; backup.failed=(manifest.firestore&&manifest.firestore.failed)||{};
+    backup.extraCollections=(manifest.firestore&&manifest.firestore.extraCollections)||[];
+    const norm=_bkNormalize(backup);
+    const sFiles=(manifest.storage&&manifest.storage.files)||[];
+    const missingParts=[]; for(let i=1;i<=(manifest.parts||1);i++){ if(!partFile[i])missingParts.push(i); }
+    const sAvail=sFiles.filter(function(m){return !!partFile[m.part];});
+    window._bkRst={file:ordered.map(function(f){return f.name;}).join(', '),backup:{version:backup.version,createdAt:manifest.createdAt,createdBy:manifest.createdBy,appBuild:manifest.appBuild,counts:backup.counts,failed:backup.failed,complete:manifest.complete,warnings:manifest.warnings||[]},
+      cols:norm.cols,skipped:norm.skipped,unknown:norm.unknown,ver:norm.ver,running:false,extra:backup.extraCollections,
+      full:{manifest:manifest,partFile:partFile,missingParts:missingParts,storageAll:sFiles,storageAvail:sAvail,authUsers:(authJson&&authJson.users)||[]}};
+    const ov=g('bkPgOv'); if(ov)ov.remove();
+    _bkRstRender();
+  }catch(e){
+    pg.set('<b style="color:#C62828">✗ '+_bkEsc(e.message)+'</b>',100); pg.done();
+  }finally{ window._bkBusy=false; }
+}
+window.restoreFull=restoreFull;
+
+// Thay URL Storage cũ bằng URL mới trong dữ liệu (khi file phải tải lên lại thì token/URL đổi)
+function _bkMapUrls(v,map,keys){
+  if(typeof v==='string'){
+    if(v.indexOf('://')<0)return v;
+    let s=v; for(let i=0;i<keys.length;i++){ if(s.indexOf(keys[i])>=0)s=s.split(keys[i]).join(map[keys[i]]); } return s;
+  }
+  if(Array.isArray(v)){ for(let i=0;i<v.length;i++)v[i]=_bkMapUrls(v[i],map,keys); return v; }
+  if(v&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype){ Object.keys(v).forEach(function(k){v[k]=_bkMapUrls(v[k],map,keys);}); return v; }
+  return v;
+}
+// Khôi phục file Storage từ các phần zip đã chọn. Trả về {map, uploaded, skipped, failed[], total}
+async function _bkRstStorage(st,prog){
+  const F=st.full, files=F.storageAvail, out={map:{},uploaded:0,skipped:0,failed:[],total:files.length,bytes:0};
+  const byPart={}; files.forEach(function(m){(byPart[m.part]=byPart[m.part]||[]).push(m);});
+  let done=0;
+  for(const pn of Object.keys(byPart).map(Number).sort(function(a,b){return a-b;})){
+    prog('Đang mở '+_bkEsc(F.partFile[pn].name)+'...');
+    const z=await JSZip.loadAsync(F.partFile[pn],{checkCRC32:true});
+    await _bkPool(byPart[pn],3,async function(m){
+      try{
+        if(String(m.path).split('/').some(function(s){return s==='..';}))throw new Error('đường dẫn không hợp lệ');
+        const ent=z.file('storage/'+m.path); if(!ent)throw new Error('thiếu trong file zip');
+        const ref=storage.ref().child(m.path);
+        let have=null; try{ have=await ref.getMetadata(); }catch(e){ have=null; }
+        if(have&&Number(have.size)===m.size&&(!m.md5||!have.md5Hash||have.md5Hash===m.md5)){ out.skipped++; }
+        else{
+          const blob=await ent.async('blob');
+          if(blob.size!==m.size)throw new Error('kích thước trong zip '+blob.size+' ≠ '+m.size);
+          const meta={contentType:m.contentType||undefined}; if(m.customMetadata)meta.customMetadata=m.customMetadata;
+          await ref.put(blob,meta); out.uploaded++; out.bytes+=m.size;
+        }
+        const nu=await ref.getDownloadURL(); if(m.url&&nu!==m.url)out.map[m.url]=nu;
+      }catch(e){ out.failed.push({path:m.path,msg:(e&&e.message)||String(e)}); }
+      done++; if(done%5===0||done===out.total)prog('Đang khôi phục file Storage: '+done+'/'+out.total+' (đã tải lên '+out.uploaded+', đã có sẵn '+out.skipped+')');
+    });
+  }
+  return out;
+}
+async function _bkRstAuth(st,prog){
+  const users=st.full.authUsers||[]; const res={created:[],existed:0,conflicts:[],errors:[],total:users.length,callErr:''};
+  for(let i=0;i<users.length;i+=150){
+    prog('Đang kiểm tra / tạo lại tài khoản đăng nhập: '+Math.min(i+150,users.length)+'/'+users.length);
+    try{
+      const r=await _bkFnCall('adminAuthRestore',{users:users.slice(i,i+150)},120000);
+      res.created=res.created.concat(r.created||[]); res.existed+=r.existed||0; res.conflicts=res.conflicts.concat(r.conflicts||[]); res.errors=res.errors.concat(r.errors||[]);
+    }catch(e){ res.callErr=_bkFnErr(e); break; }
+  }
+  return res;
+}
+function _bkRstExtraHtml(sRes,aRes){
+  let h='';
+  if(sRes){
+    const bad=sRes.failed.length;
+    h+='<div style="font-size:12.5px;margin:10px 0 4px;font-weight:700">File Firebase Storage</div>'
+      +'<div style="font-size:12px;color:'+(bad?'var(--red)':'var(--green)')+'">'+(bad?'⚠ ':'✓ ')+sRes.total+' file trong backup · đã tải lên lại '+sRes.uploaded+' ('+_bkMB(sRes.bytes)+') · đã có sẵn & khớp '+sRes.skipped+' · lỗi '+bad+(Object.keys(sRes.map).length?' · đã cập nhật '+Object.keys(sRes.map).length+' đường dẫn file trong dữ liệu':'')+'</div>'
+      +(bad?'<div style="font-size:11.5px;color:var(--red);margin-top:3px">'+sRes.failed.slice(0,8).map(function(f){return _bkEsc(f.path)+' — '+_bkEsc(f.msg);}).join('<br>')+(bad>8?'<br>… và '+(bad-8)+' file khác':'')+'</div>':'');
+  }
+  if(aRes){
+    h+='<div style="font-size:12.5px;margin:10px 0 4px;font-weight:700">Tài khoản đăng nhập (Authentication)</div>';
+    if(aRes.callErr)h+='<div style="font-size:12px;color:var(--red)">⚠ Chưa khôi phục được tài khoản: '+_bkEsc(aRes.callErr)+'. Deploy function adminAuthRestore rồi chạy lại restore (chọn bỏ qua các nhóm dữ liệu nếu muốn).</div>';
+    else{
+      h+='<div style="font-size:12px;color:'+((aRes.errors.length||aRes.conflicts.length)?'var(--red)':'var(--green)')+'">'+((aRes.errors.length||aRes.conflicts.length)?'⚠ ':'✓ ')+aRes.total+' tài khoản trong backup · còn nguyên '+aRes.existed+' · tạo lại '+aRes.created.length+' · trùng email khác uid '+aRes.conflicts.length+' · lỗi '+aRes.errors.length+'</div>';
+      if(aRes.created.length)h+='<div style="font-size:11.5px;margin-top:3px;padding:6px 8px;border-radius:6px;background:rgba(184,134,11,.1);color:#8a6508">Tài khoản được tạo lại (mật khẩu ngẫu nhiên, chưa ai biết): <b>'+aRes.created.map(function(c){return _bkEsc(c.email||c.uid);}).join(', ')+'</b>.<br>Vào Cài đặt → Người dùng, bấm nút chìa khóa để đặt mật khẩu cho từng người và gửi cho họ.</div>';
+      if(aRes.conflicts.length)h+='<div style="font-size:11.5px;color:var(--red);margin-top:3px">Email đã dùng bởi tài khoản khác (không tạo lại): '+aRes.conflicts.map(function(c){return _bkEsc(c.email);}).join(', ')+'</div>';
+      if(aRes.errors.length)h+='<div style="font-size:11.5px;color:var(--red);margin-top:3px">Lỗi: '+aRes.errors.slice(0,5).map(function(c){return _bkEsc((c.email||c.uid)+' — '+c.msg);}).join('<br>')+'</div>';
+    }
+  }
+  return h;
+}
+function _bkRstFullOptionsHtml(st){
+  const F=st.full; if(!F)return '';
+  const sm=F.manifest.storage||{}, am=F.manifest.auth||{};
+  let h='<div style="font-weight:600;font-size:12.5px;margin:12px 0 4px">File Firebase Storage &amp; Tài khoản đăng nhập</div>';
+  if(F.missingParts.length)h+='<div style="font-size:12px;margin-bottom:6px;padding:8px 10px;border-radius:8px;background:rgba(198,40,40,.08);color:#C62828">Bạn chưa chọn phần '+F.missingParts.join(', ')+' / '+F.manifest.parts+' của backup → file Storage nằm trong các phần đó sẽ KHÔNG được khôi phục (chọn lại đủ các file .zip nếu cần).</div>';
+  if(sm.skippedByCors||(sm.failed&&sm.failed.length))h+='<div style="font-size:12px;margin-bottom:6px;padding:8px 10px;border-radius:8px;background:rgba(184,134,11,.1);color:#8a6508">Lúc backup có '+(sm.skippedByCors?'KHÔNG tải được file Storage (CORS)':((sm.failed||[]).length+' file tải lỗi'))+' → các file đó không có trong backup.</div>';
+  h+='<label style="display:block;font-size:12px;margin-bottom:3px"><input type="checkbox" id="bkStOn" '+(F.storageAvail.length?'checked':'disabled')+' style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> Khôi phục <b>'+F.storageAvail.length+'</b> file Storage ('+_bkMB(F.storageAvail.reduce(function(s,m){return s+m.size;},0))+'): file chưa có hoặc khác bản backup được tải lên lại, file đã khớp giữ nguyên; file phát sinh SAU backup không bị xóa.</label>'
+    +'<label style="display:block;font-size:12px"><input type="checkbox" id="bkAuOn" '+((F.authUsers||[]).length?'checked':'disabled')+' style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> Tạo lại tài khoản đăng nhập đã bị xóa (<b>'+(F.authUsers||[]).length+'</b> tài khoản trong backup; tài khoản còn tồn tại không bị đụng tới, tài khoản tạo lại cần Admin đặt mật khẩu)'+(am.ok===false?' — <span style="color:var(--red)">backup này không có danh sách tài khoản ('+_bkEsc(am.error||'')+')</span>':'')+'</label>';
+  return h;
+}
+function _bkRstIdentHtml(st){
+  if(!st.full)return '';
+  return '<label style="display:block;font-size:12px;margin-top:4px"><input type="checkbox" id="bkIdent" checked style="width:auto;min-width:0;display:inline-block;margin:0 6px 0 0;vertical-align:middle;padding:0"> Khi chọn Thay thế: đưa cả <b>Người dùng / Hồ sơ / Tên đăng nhập / Cấu hình</b> về đúng thời điểm backup (xóa phần phát sinh sau, <u>trừ tài khoản của bạn</u>). Thiết bị đăng nhập &amp; lượt quét AI luôn được giữ nguyên.</label>';
 }
 window.resetAllFilters=resetAllFilters;
 window.setQuickFilter=setQuickFilter;
@@ -48357,12 +49093,13 @@ function dmPreview(){
           +abtn('','ti-file-check','Tạo PDF (bản đang xem)','_dmPvPdf()')
           +abtn('','ti-files','Merge PDF','_dmPvMerge()')
           +abtn('xl','ti-file-spreadsheet','Xuất Excel (bản đang xem)','_dmPvExportExcel()')
+          +abtn('','ti-file-word','Xuất Word .docx (bản đang xem)','_dmPvExportDocx()')
           +abtn('xl','ti-table-export','Excel nhiều sheet (theo dữ liệu gốc)','_dmPvExcelPicker()')
           +abtn('xl','ti-file-spreadsheet','SI (HEDE) — Excel','_dmPvSIHede()')
           +abtn('','ti-history','Chứng từ đã lưu','_dmPvToggleSaved()',' id="dmPvSavedBtn"')
           +abtn('warn','ti-restore','Khôi phục bản gốc','_dmPvReset()')
         +'</div>'
-        +'<div class="dmpv-hint">Bấm vào chữ trên trang để sửa trực tiếp như Word. Bản sửa được giữ trong phiên làm việc; bấm <b>Lưu chứng từ</b> để lưu vào lô hàng, rồi xuất PDF hoặc Excel.</div>'
+        +'<div class="dmpv-hint">Bấm vào chữ trên trang để sửa trực tiếp như Word. Bản sửa được giữ trong phiên làm việc; bấm <b>Lưu chứng từ</b> để lưu vào lô hàng, rồi xuất PDF, Excel hoặc Word (.docx).</div>'
       +'</aside>'
       +'<section class="dmpv-main">'
         +'<div id="dmPvEditView" class="dmpv-edit">'
@@ -48973,6 +49710,367 @@ async function _dmPvExportExcel(){
   }catch(e){ toast('Lỗi xuất Excel: '+e.message,'error'); }
 }
 window._dmPvExportExcel=_dmPvExportExcel;
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A 3.31 — Document Maker: XUẤT WORD (.docx) từ bản đang xem/đang sửa.
+// Cách làm: dựng HTML hiện tại (đã bỏ lớp chỉnh sửa) vào 1 iframe ẩn rộng đúng khổ in A4, đọc DOM + computed style
+// rồi sinh WordprocessingML (đoạn văn, run, bảng có ô gộp/viền/nền/độ rộng cột, ảnh con dấu) đóng gói bằng JSZip.
+// ═══════════════════════════════════════════════════════════════════════════
+const _DX_NS='xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+function _dxEsc(s){ return String(s==null?'':s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function _dxHex(css){
+  const m=/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(css||''); if(!m)return '';
+  if(m[4]!==undefined&&parseFloat(m[4])===0)return '';
+  return [m[1],m[2],m[3]].map(function(n){return ('0'+Math.max(0,Math.min(255,parseInt(n,10))).toString(16)).slice(-2);}).join('').toUpperCase();
+}
+function _dxPx(v){ const n=parseFloat(v); return isNaN(n)?0:n; }
+function _dxTw(ctx,px){ return Math.round(px*15*ctx.k); }
+
+function _dxRunXml(text,cs,ctx){
+  const fam=((cs.fontFamily||'').split(',')[0]||'Times New Roman').replace(/["']/g,'').trim()||'Times New Roman';
+  const fw=cs.fontWeight; const bold=(fw==='bold'||fw==='bolder'||parseInt(fw,10)>=600);
+  const tdl=cs.textDecorationLine||cs.textDecoration||'';
+  let rp='<w:rFonts w:ascii="'+_dxEsc(fam)+'" w:hAnsi="'+_dxEsc(fam)+'" w:cs="'+_dxEsc(fam)+'" w:eastAsia="'+_dxEsc(fam)+'"/>';
+  if(bold)rp+='<w:b/><w:bCs/>';
+  if(cs.fontStyle==='italic'||cs.fontStyle==='oblique')rp+='<w:i/><w:iCs/>';
+  if(/line-through/.test(tdl))rp+='<w:strike/>';
+  const col=_dxHex(cs.color); if(col&&col!=='000000')rp+='<w:color w:val="'+col+'"/>';
+  const fs=Math.max(2,Math.round(_dxPx(cs.fontSize)*1.5)); rp+='<w:sz w:val="'+fs+'"/><w:szCs w:val="'+fs+'"/>';
+  if(/underline/.test(tdl))rp+='<w:u w:val="single"/>';
+  const bg=_dxHex(cs.backgroundColor); if(bg&&bg!=='FFFFFF')rp+='<w:shd w:val="clear" w:color="auto" w:fill="'+bg+'"/>';
+  if(cs.verticalAlign==='super')rp+='<w:vertAlign w:val="superscript"/>'; else if(cs.verticalAlign==='sub')rp+='<w:vertAlign w:val="subscript"/>';
+  return '<w:r><w:rPr>'+rp+'</w:rPr><w:t xml:space="preserve">'+_dxEsc(text)+'</w:t></w:r>';
+}
+function _dxIsInlineEl(el,cs){ const d=cs.display; return d==='inline'||d==='inline-block'||d==='contents'||d==='inline-flex'; }
+function _dxHasBlockKids(el,ctx){
+  const win=ctx.win;
+  for(const n of Array.from(el.children)){
+    if(/^(STYLE|SCRIPT)$/.test(n.tagName))continue;
+    const cs=win.getComputedStyle(n);
+    if(cs.display==='none')continue;
+    if(n.tagName==='TABLE'||!_dxIsInlineEl(n,cs))return true;
+    if(_dxHasBlockKids(n,ctx))return true;
+  }
+  return false;
+}
+// Gom nội dung inline của node vào mảng items: {t:text,cs} | {br:1} | {xml:'...'}
+function _dxInline(node,ctx,items,st){
+  if(node.nodeType===3){
+    let t=node.nodeValue.replace(/[ \t\r\n\f]+/g,' ');
+    if(st.atStart)t=t.replace(/^ /,'');
+    if(!t)return;
+    const par=node.parentNode, cs=ctx.win.getComputedStyle(par);
+    if(cs.textTransform==='uppercase')t=t.toUpperCase(); else if(cs.textTransform==='lowercase')t=t.toLowerCase();
+    items.push({t:t,cs:cs}); st.atStart=false; return;
+  }
+  if(node.nodeType!==1)return;
+  const tag=node.tagName; if(/^(STYLE|SCRIPT|HEAD|TITLE|META|LINK)$/.test(tag))return;
+  const cs=ctx.win.getComputedStyle(node); if(cs.display==='none')return;
+  if(tag==='BR'){ items.push({br:1}); st.atStart=true; return; }
+  if(tag==='IMG'){ const x=_dxImageXml(node,ctx); if(x){items.push({xml:x}); st.atStart=false;} return; }
+  if(cs.display==='inline-block'&&!node.textContent.trim()&&!node.querySelector('img')){
+    const w=_dxPx(cs.width); if(w>2){ const fs=_dxPx(cs.fontSize)||12; items.push({t:new Array(Math.max(1,Math.round(w/(fs*0.25)))+1).join('\u00A0'),cs:cs}); st.atStart=false; }
+    return;
+  }
+  Array.from(node.childNodes).forEach(function(c){ _dxInline(c,ctx,items,st); });
+}
+function _dxParaXml(items,el,ctx,opt){
+  opt=opt||{};
+  // cắt khoảng trắng đầu/cuối dòng
+  let lineStart=true;
+  for(let i=0;i<items.length;i++){
+    const it=items[i];
+    if(it.br){ lineStart=true; continue; }
+    if(it.t!==undefined){ if(lineStart)it.t=it.t.replace(/^ +/,''); if(it.t)lineStart=false; }
+    else lineStart=false;
+  }
+  for(let i=items.length-1,lineEnd=true;i>=0;i--){
+    const it=items[i];
+    if(it.br){ lineEnd=true; continue; }
+    if(it.t!==undefined){ if(lineEnd)it.t=it.t.replace(/ +$/,''); if(it.t)lineEnd=false; }
+    else lineEnd=false;
+  }
+  const real=items.filter(function(it){return it.xml||it.br||(it.t&&it.t.length);});
+  const cs=ctx.win.getComputedStyle(el);
+  const isCell=/^(TD|TH|BODY)$/.test(el.tagName);
+  let spacerH=0;
+  if(!real.length){
+    if(!opt.force)return '';
+    spacerH=_dxPx(cs.height);
+    if(spacerH<=0)return '<w:p/>';
+  }
+  let pp='';
+  const ta=cs.textAlign; const jc=(ta==='center')?'center':(ta==='right'||ta==='end')?'right':(ta==='justify')?'both':'';
+  // pBdr
+  let bd='';
+  [['top','Top'],['bottom','Bottom']].forEach(function(s){
+    if(isCell)return;
+    const w=_dxPx(cs['border'+s[1]+'Width']), st=cs['border'+s[1]+'Style'];
+    if(w>0&&st!=='none'&&st!=='hidden'){
+      const c=_dxHex(cs['border'+s[1]+'Color'])||'000000';
+      bd+='<w:'+s[0]+' w:val="single" w:sz="'+Math.max(2,Math.round(w*6))+'" w:space="'+Math.min(31,Math.round(_dxPx(cs['padding'+s[1]])*0.75))+'" w:color="'+c+'"/>';
+    }
+  });
+  if(bd)pp+='<w:pBdr>'+bd+'</w:pBdr>';
+  const bgc=!isCell?_dxHex(cs.backgroundColor):''; if(bgc)pp+='<w:shd w:val="clear" w:color="auto" w:fill="'+bgc+'"/>';
+  const before=isCell?0:_dxPx(cs.marginTop)*15, after=isCell?0:_dxPx(cs.marginBottom)*15;
+  const fs=_dxPx(cs.fontSize)||12; const lh=cs.lineHeight;
+  let sp='<w:spacing w:before="'+Math.min(1200,Math.round(before))+'" w:after="'+Math.min(1200,Math.round(after))+'"';
+  if(spacerH>0){ sp+=' w:line="'+Math.round(spacerH*15)+'" w:lineRule="exact"'; }
+  else if(lh&&lh!=='normal'){ const lpx=_dxPx(lh); if(lpx>0){ sp+=' w:line="'+Math.max(200,Math.round(lpx/fs/1.15*240))+'" w:lineRule="auto"'; } }
+  sp+='/>'; pp+=sp;
+  const indL=isCell?0:(_dxPx(cs.marginLeft)+_dxPx(cs.paddingLeft)), indR=isCell?0:(_dxPx(cs.marginRight)+_dxPx(cs.paddingRight));
+  if(indL>1||indR>1)pp+='<w:ind w:left="'+_dxTw(ctx,indL)+'" w:right="'+_dxTw(ctx,indR)+'"/>';
+  if(jc)pp+='<w:jc w:val="'+jc+'"/>';
+  // dòng đầu ngắt trang
+  let pre='';
+  if(!isCell&&(cs.breakBefore==='page'||cs.pageBreakBefore==='always'))pre='<w:r><w:br w:type="page"/></w:r>';
+  let body='';
+  real.forEach(function(it){
+    if(it.br)body+='<w:r><w:br/></w:r>';
+    else if(it.xml)body+=it.xml;
+    else body+=_dxRunXml(it.t,it.cs,ctx);
+  });
+  return '<w:p><w:pPr>'+pp+'</w:pPr>'+pre+body+'</w:p>';
+}
+// Chuyển các con của 1 container (td/body/div có block con) thành chuỗi XML các khối
+function _dxBlocks(el,ctx){
+  const win=ctx.win; let out=''; let items=[]; let st={atStart:true};
+  const flush=function(){ if(items.length){ out+=_dxParaXml(items,el,ctx); } items=[]; st={atStart:true}; };
+  Array.from(el.childNodes).forEach(function(n){
+    if(n.nodeType===3){ _dxInline(n,ctx,items,st); return; }
+    if(n.nodeType!==1)return;
+    const tag=n.tagName; if(/^(STYLE|SCRIPT|HEAD|TITLE|META|LINK)$/.test(tag))return;
+    const cs=win.getComputedStyle(n); if(cs.display==='none')return;
+    if(tag==='TABLE'){
+      flush();
+      if(/<\/w:tbl>$/.test(out))out+='<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="40" w:lineRule="exact"/></w:pPr></w:p>';
+      out+=_dxTable(n,ctx); return;
+    }
+    if(_dxIsInlineEl(n,cs)&&!_dxHasBlockKids(n,ctx)){ _dxInline(n,ctx,items,st); return; }
+    flush();
+    if(tag==='HR'){ out+='<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="000000"/></w:pBdr><w:spacing w:before="0" w:after="0"/></w:pPr></w:p>'; return; }
+    if(tag==='UL'||tag==='OL'){
+      let i=0; Array.from(n.children).forEach(function(li){
+        if(li.tagName!=='LI')return; i++;
+        const it=[{t:(tag==='OL'?(i+'. '):'• '),cs:win.getComputedStyle(li)}]; const s2={atStart:false};
+        Array.from(li.childNodes).forEach(function(c){ _dxInline(c,ctx,it,s2); });
+        out+=_dxParaXml(it,li,ctx,{force:true});
+      });
+      return;
+    }
+    if(_dxHasBlockKids(n,ctx)){
+      // khối chứa khối con: giữ khoảng cách trên/dưới của chính nó bằng đoạn đệm nếu có margin
+      const mt=_dxPx(cs.marginTop), mb=_dxPx(cs.marginBottom);
+      if(mt>=6)out+='<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="'+Math.round(mt*15)+'" w:lineRule="exact"/></w:pPr></w:p>';
+      out+=_dxBlocks(n,ctx);
+      if(mb>=6)out+='<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="'+Math.round(mb*15)+'" w:lineRule="exact"/></w:pPr></w:p>';
+      return;
+    }
+    const it2=[]; const s3={atStart:true};
+    Array.from(n.childNodes).forEach(function(c){ _dxInline(c,ctx,it2,s3); });
+    out+=_dxParaXml(it2,n,ctx,{force:true});
+  });
+  flush();
+  return out;
+}
+function _dxBorderXml(cs,side,tagName){
+  const S=side.charAt(0).toUpperCase()+side.slice(1);
+  const w=_dxPx(cs['border'+S+'Width']), st=cs['border'+S+'Style'];
+  if(w>0&&st!=='none'&&st!=='hidden'){
+    const val=(st==='dashed')?'dashed':(st==='dotted')?'dotted':(st==='double')?'double':'single';
+    return '<w:'+tagName+' w:val="'+val+'" w:sz="'+Math.max(2,Math.round(w*6))+'" w:space="0" w:color="'+(_dxHex(cs['border'+S+'Color'])||'000000')+'"/>';
+  }
+  return '<w:'+tagName+' w:val="nil"/>';
+}
+function _dxTable(tbl,ctx){
+  const win=ctx.win;
+  const trs=Array.from(tbl.rows);
+  if(!trs.length)return '';
+  const tol=1.5; let xs=[];
+  trs.forEach(function(tr){ Array.from(tr.cells).forEach(function(td){ const r=td.getBoundingClientRect(); xs.push(r.left); xs.push(r.right); }); });
+  xs.sort(function(a,b){return a-b;});
+  const B=[]; xs.forEach(function(x){ if(!B.length||x-B[B.length-1]>tol)B.push(x); });
+  if(B.length<2)return '';
+  const nCols=B.length-1;
+  const tcs0=win.getComputedStyle(tbl);
+  const autoW=!/width\s*:/.test(tbl.getAttribute('style')||'')&&!tbl.getAttribute('width');
+  const slack=autoW?1.07:1;
+  const widths=[]; for(let i=0;i<nCols;i++)widths.push(Math.max(40,Math.round(_dxTw(ctx,B[i+1]-B[i])*slack)));
+  const idx=function(x){ let bi=0,bd=1e9; B.forEach(function(b,i){ const d=Math.abs(b-x); if(d<bd){bd=d;bi=i;} }); return bi; };
+  const cont=trs.map(function(){return [];});
+  const rowsXml=[];
+  trs.forEach(function(tr,ri){
+    const cells=[];
+    Array.from(tr.cells).forEach(function(td){
+      const r=td.getBoundingClientRect();
+      const s=idx(r.left), e=Math.max(s+1,idx(r.right));
+      const rs=Math.max(1,td.rowSpan||1);
+      cells.push({td:td,s:s,e:e,rs:rs,vm:'restart'});
+      for(let k2=1;k2<rs&&ri+k2<trs.length;k2++)cont[ri+k2].push({td:td,s:s,e:e,vm:'continue'});
+    });
+    cont[ri].forEach(function(c){cells.push(c);});
+    cells.sort(function(a,b){return a.s-b.s;});
+    let x='',pos=0, gridBefore=0;
+    if(cells.length&&cells[0].s>0){ gridBefore=cells[0].s; pos=cells[0].s; }
+    cells.forEach(function(c){
+      if(c.s>pos){ // lấp khoảng trống
+        const span=c.s-pos; let wsum=0; for(let i=pos;i<c.s;i++)wsum+=widths[i];
+        x+='<w:tc><w:tcPr><w:tcW w:w="'+wsum+'" w:type="dxa"/>'+(span>1?'<w:gridSpan w:val="'+span+'"/>':'')+'</w:tcPr><w:p/></w:tc>'; pos=c.s;
+      }
+      x+=_dxCellXml(c,widths,ctx,{tcs:tcs0,first:ri===0,last:ri===trs.length-1,nCols:nCols}); pos=c.e;
+    });
+    let gridAfter=Math.max(0,nCols-pos);
+    // chiều cao hàng: chỉ lấy khi style inline cho phép và thật sự được áp dụng (rect >= 90% giá trị inline)
+    let hpx=0;
+    const cand=[tr].concat(Array.from(tr.cells));
+    cand.forEach(function(el){ const h=_dxPx(el.style&&el.style.height); if(/px$/.test((el.style&&el.style.height)||'')&&h>hpx)hpx=h; });
+    const rr=tr.getBoundingClientRect(); if(hpx&&rr.height<hpx*0.9)hpx=0;
+    let trPr='';
+    if(gridBefore)trPr+='<w:gridBefore w:val="'+gridBefore+'"/>';
+    if(gridAfter)trPr+='<w:gridAfter w:val="'+gridAfter+'"/>';
+    trPr+='<w:cantSplit/>';
+    if(hpx)trPr+='<w:trHeight w:val="'+Math.round(hpx*15)+'" w:hRule="atLeast"/>';
+    if(tr.parentNode&&tr.parentNode.tagName==='THEAD')trPr+='<w:tblHeader/>';
+    rowsXml.push('<w:tr><w:trPr>'+trPr+'</w:trPr>'+x+'</w:tr>');
+  });
+  const total=widths.reduce(function(a,b){return a+b;},0);
+  const tcs=win.getComputedStyle(tbl);
+  let tb='';
+  const tbSides=[['top','top'],['left','left'],['bottom','bottom'],['right','right']];
+  tbSides.forEach(function(s){ tb+=_dxBorderXml(tcs,s[0],s[1]); });
+  tb+='<w:insideH w:val="nil"/><w:insideV w:val="nil"/>';
+  // căn lề bảng so với nội dung
+  const tr0=tbl.getBoundingClientRect(); const indent=(ctx.depth>0)?0:Math.max(0,_dxTw(ctx,tr0.left-ctx.x0));
+  let tblPr='<w:tblW w:w="'+total+'" w:type="dxa"/>';
+  if(indent>20)tblPr+='<w:tblInd w:w="'+indent+'" w:type="dxa"/>';
+  tblPr+='<w:tblBorders>'+tb+'</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/>';
+  return '<w:tbl><w:tblPr>'+tblPr+'</w:tblPr><w:tblGrid>'+widths.map(function(w){return '<w:gridCol w:w="'+w+'"/>';}).join('')+'</w:tblGrid>'+rowsXml.join('')+'</w:tbl>';
+}
+function _dxCellXml(c,widths,ctx,edge){
+  const td=c.td, cs=ctx.win.getComputedStyle(td);
+  let wsum=0; for(let i=c.s;i<c.e;i++)wsum+=widths[i];
+  let pr='<w:tcW w:w="'+wsum+'" w:type="dxa"/>';
+  if(c.e-c.s>1)pr+='<w:gridSpan w:val="'+(c.e-c.s)+'"/>';
+  pr+=(c.vm==='continue')?'<w:vMerge/>':(c.rs>1?'<w:vMerge w:val="restart"/>':'');
+  const bx=function(side){
+    let x=_dxBorderXml(cs,side,side);
+    if(/val="nil"/.test(x)&&edge&&edge.tcs){
+      const isEdge=(side==='top'&&edge.first)||(side==='bottom'&&edge.last)||(side==='left'&&c.s===0)||(side==='right'&&c.e===edge.nCols);
+      if(isEdge){ const y=_dxBorderXml(edge.tcs,side,side); if(!/val="nil"/.test(y))x=y; }
+    }
+    return x;
+  };
+  pr+='<w:tcBorders>'+bx('top')+bx('left')+bx('bottom')+bx('right')+'</w:tcBorders>';
+  const bg=_dxHex(cs.backgroundColor); if(bg)pr+='<w:shd w:val="clear" w:color="auto" w:fill="'+bg+'"/>';
+  if(cs.whiteSpace==='nowrap'||(td.firstElementChild&&ctx.win.getComputedStyle(td.firstElementChild).whiteSpace==='nowrap'&&td.children.length===1&&!td.querySelector('table')))pr+='<w:noWrap/>';
+  pr+='<w:tcMar><w:top w:w="'+_dxTw({k:1},_dxPx(cs.paddingTop))+'" w:type="dxa"/><w:left w:w="'+_dxTw(ctx,_dxPx(cs.paddingLeft))+'" w:type="dxa"/><w:bottom w:w="'+_dxTw({k:1},_dxPx(cs.paddingBottom))+'" w:type="dxa"/><w:right w:w="'+_dxTw(ctx,_dxPx(cs.paddingRight))+'" w:type="dxa"/></w:tcMar>';
+  const va=cs.verticalAlign; pr+='<w:vAlign w:val="'+((va==='middle')?'center':(va==='bottom')?'bottom':'top')+'"/>';
+  let content='';
+  if(c.vm!=='continue'){ ctx.depth=(ctx.depth||0)+1; try{ content=_dxBlocks(td,ctx); } finally { ctx.depth--; } }
+  if(!content||/<\/w:tbl>$/.test(content))content+='<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>';
+  if(!/<w:p[ >\/]/.test(content))content='<w:p/>'+content;
+  return '<w:tc><w:tcPr>'+pr+'</w:tcPr>'+content+'</w:tc>';
+}
+function _dxImageXml(img,ctx){
+  const info=ctx.imgMap&&ctx.imgMap.get(img); if(!info)return '';
+  const r=img.getBoundingClientRect();
+  let wpx=r.width||info.w, hpx=r.height||info.h; if(wpx<1||hpx<1){wpx=info.w;hpx=info.h;}
+  const cx=Math.round(wpx*15*ctx.k*635), cy=Math.round(hpx*15*ctx.k*635);
+  const id=ctx.nextId++;
+  return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="'+cx+'" cy="'+cy+'"/><wp:docPr id="'+id+'" name="Picture '+id+'"/>'
+    +'<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+    +'<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="'+id+'" name="'+_dxEsc(info.name)+'"/><pic:cNvPicPr/></pic:nvPicPr>'
+    +'<pic:blipFill><a:blip r:embed="'+info.rid+'"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+    +'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="'+cx+'" cy="'+cy+'"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+}
+// Lấy bytes ảnh (PNG/JPEG/GIF); định dạng khác → vẽ qua canvas thành PNG. Lỗi (CORS) → bỏ qua ảnh đó.
+async function _dxLoadImages(root,ctx,files){
+  ctx.imgMap=new Map(); let n=0, failed=0;
+  const imgs=Array.from(root.querySelectorAll('img'));
+  for(const im of imgs){
+    try{
+      const src=im.getAttribute('src')||''; if(!src)continue;
+      let blob=null;
+      try{ const resp=await fetch(src); if(resp.ok)blob=await resp.blob(); }catch(e){}
+      let type=blob&&blob.type||'';
+      if(!blob||!/^image\/(png|jpeg|jpg|gif)$/.test(type)){
+        // vẽ lại qua canvas (webp/svg/ảnh không fetch được nhưng đã load trong iframe)
+        const cv=ctx.doc.createElement('canvas'); const w=im.naturalWidth||Math.round(im.getBoundingClientRect().width)||1, h=im.naturalHeight||Math.round(im.getBoundingClientRect().height)||1;
+        cv.width=w; cv.height=h; cv.getContext('2d').drawImage(im,0,0,w,h);
+        blob=await new Promise(function(res){ cv.toBlob(res,'image/png'); }); type='image/png';
+      }
+      if(!blob)throw new Error('no blob');
+      const ext=/jpe?g/.test(type)?'jpeg':(/gif/.test(type)?'gif':'png');
+      n++; const name='image'+n+'.'+ext;
+      files.push({name:name,blob:blob});
+      ctx.imgMap.set(im,{rid:'rIdImg'+n,name:name,ext:ext,w:im.naturalWidth||100,h:im.naturalHeight||100});
+    }catch(e){ failed++; }
+  }
+  return failed;
+}
+const _DX_PAGE={W:11906,H:16838,T:780,B:780,L:840,R:840};
+async function _dxFromHtml(html){
+  const fr=document.createElement('iframe');
+  fr.setAttribute('aria-hidden','true');
+  fr.style.cssText='position:fixed;left:-12000px;top:0;width:718px;height:1200px;border:0;visibility:hidden';
+  document.body.appendChild(fr);
+  try{
+    await new Promise(function(res){ fr.onload=res; fr.srcdoc=html; setTimeout(res,4000); });
+    const doc=fr.contentDocument, win=fr.contentWindow;
+    if(!doc||!doc.body)throw new Error('Không dựng được trang để xuất');
+    // chờ ảnh tải xong
+    await Promise.all(Array.from(doc.images).map(function(im){ return im.complete?Promise.resolve():new Promise(function(r){im.onload=im.onerror=r; setTimeout(r,3000);}); }));
+    const body=doc.body, bcs=win.getComputedStyle(body), br=body.getBoundingClientRect();
+    const padL=_dxPx(bcs.paddingLeft), padR=_dxPx(bcs.paddingRight);
+    const contentPx=Math.max(100,br.width-padL-padR);
+    const contentTw=_DX_PAGE.W-_DX_PAGE.L-_DX_PAGE.R;
+    const ctx={win:win,doc:doc,k:contentTw/(contentPx*15),x0:br.left+padL,nextId:1,imgMap:null};
+    const files=[];
+    const failedImgs=await _dxLoadImages(body,ctx,files);
+    const bodyXml=_dxBlocks(body,ctx);
+    let docBody=bodyXml; if(/<\/w:tbl>$/.test(docBody)||!docBody)docBody+='<w:p/>';
+    const sect='<w:sectPr><w:pgSz w:w="'+_DX_PAGE.W+'" w:h="'+_DX_PAGE.H+'"/><w:pgMar w:top="'+_DX_PAGE.T+'" w:right="'+_DX_PAGE.R+'" w:bottom="'+_DX_PAGE.B+'" w:left="'+_DX_PAGE.L+'" w:header="400" w:footer="400" w:gutter="0"/></w:sectPr>';
+    const documentXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document '+_DX_NS+'><w:body>'+docBody+sect+'</w:body></w:document>';
+    const stylesXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman"/><w:sz w:val="18"/><w:szCs w:val="18"/><w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+      +'<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>'
+      +'<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>';
+    const settingsXml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:compat><w:doNotExpandShiftReturn/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>';
+    const exts={png:1,jpeg:1,gif:1}; const defExt=Object.keys(exts).map(function(e){return '<Default Extension="'+e+'" ContentType="image/'+e+'"/>';}).join('');
+    const ct='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'+defExt
+      +'<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>';
+    const rootRels='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
+    let rels='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdSt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdSe" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>';
+    files.forEach(function(f,i){ rels+='<Relationship Id="rIdImg'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/'+f.name+'"/>'; });
+    rels+='</Relationships>';
+    await _cdLibZip();
+    const zip=new window.JSZip(); const zo={createFolders:false};
+    zip.file('[Content_Types].xml',ct,zo); zip.file('_rels/.rels',rootRels,zo);
+    zip.file('word/document.xml',documentXml,zo); zip.file('word/styles.xml',stylesXml,zo); zip.file('word/settings.xml',settingsXml,zo); zip.file('word/_rels/document.xml.rels',rels,zo);
+    for(const f of files)zip.file('word/media/'+f.name,f.blob,{createFolders:false});
+    const blob=await zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',compression:'DEFLATE'});
+    return {blob:blob,failedImgs:failedImgs,docXml:documentXml};
+  } finally { try{document.body.removeChild(fr);}catch(e){} }
+}
+window._dxFromHtml=_dxFromHtml;
+
+async function _dmPvExportDocx(){
+  const pv=window._dmPv; if(!pv||!pv.type)return;
+  const d=dmGetData(); if(!d){toast('Chưa có dữ liệu','error');return;}
+  if(!_dmPvDoc()){toast('Chưa có trang để xuất','error');return;}
+  setLoading(true,'Đang tạo file Word...');
+  try{
+    const html=_dmPvCurrentHtml();
+    const res=await _dxFromHtml(html);
+    const name=_dmPvDocName(pv.type,d)+'.docx';
+    const url=URL.createObjectURL(res.blob);
+    const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click();
+    setTimeout(function(){document.body.removeChild(a);URL.revokeObjectURL(url);},1500);
+    toast('Đã xuất Word: '+name+(res.failedImgs?(' — '+res.failedImgs+' ảnh không nhúng được'):''), res.failedImgs?'error':undefined);
+  }catch(e){ toast('Lỗi xuất Word: '+e.message,'error'); }
+  setLoading(false);
+}
+window._dmPvExportDocx=_dmPvExportDocx;
 
 
 // Danh sách chứng từ đã lưu — hiển thị NGAY TRONG popup Xem trước (thay cho popup Lịch sử riêng
@@ -50956,23 +52054,23 @@ function _bkTblReq(q,from,to){
     if(x.kind==='rev'){
       if(chip&&chip!=='revise')return false;
       if(!_bkInRange(x.r.etd,from,to))return false;
-      return _bkMatch([x.r.jobNo,x.r.vessel,x.r.voy,x.r.pod,x.r.carrier,x.r.bookingParty,x.r.shipper,_bkLotBkNo(x.r),x.rv.note,x.rv.by,'revise'].join(' '),q);
+      return _bkMatch([x.r.jobNo,x.r.vessel,x.r.voy,x.r.pod,x.r.carrier,x.r.bookingParty,x.r.shipper,x.r.tenHang,_bkLotBkNo(x.r),x.rv.note,x.rv.by,'revise'].join(' '),q);
     }
     if(x.kind==='req'){
       const r=x.q;
       if(chip&&r.stage!==chip)return false;
       if(!_bkInRange(r.etd,from,to))return false;
-      return _bkMatch([r.reqNo,r.vessel,r.voy,r.route,r.carrier,r.bookingParty,r.shipper,r.bookingNo,r.preBookingNo,r.carrierRemark,r.createdBy].join(' '),q);
+      return _bkMatch([r.reqNo,r.vessel,r.voy,r.route,r.carrier,r.bookingParty,r.shipper,r.tenHang,r.bookingNo,r.preBookingNo,r.carrierRemark,r.createdBy].join(' '),q);
     }
     const l=x.r;
     if(chip&&chip!=='booking')return false;
     if(!_bkInRange(l.etd,from,to))return false;
-    return _bkMatch([l.vessel,l.voy,l.pod,l.carrier,l.bookingParty,l.shipper,_bkLotBkNo(l),l.jobNo].join(' '),q);
+    return _bkMatch([l.vessel,l.voy,l.pod,l.carrier,l.bookingParty,l.shipper,l.tenHang,_bkLotBkNo(l),l.jobNo].join(' '),q);
   });
   rows.sort(function(a,b){ const ea=(a.kind==='req'?a.q.etd:a.r.etd)||'9999', eb=(b.kind==='req'?b.q.etd:b.r.etd)||'9999'; if(ea!==eb)return ea>eb?1:-1; const ca=(a.kind==='req'?a.q.createdAt:a.r.createdAt)||0, cb=(b.kind==='req'?b.q.createdAt:b.r.createdAt)||0; return ca-cb; });
   if(!rows.length)return _bkEmpty('Chưa có booking request nào'+(_bkCanCreate()?' — bấm <b>Tạo booking request</b> hoặc vào <b>Vessel tool</b> và bấm nút Booking ở từng chuyến tàu.':'.'),'ti-clock-play');
   const canP=_bkCanProcess();
-  let h='<div class="bk-tw"><table class="bk-tbl"><thead><tr><th>#</th><th>Job ID</th><th>Trạng thái</th><th>Tàu / Chuyến</th><th>ETD</th><th>Route</th><th>Carrier</th><th>Booking Party</th><th>Shipper</th><th>Booking No</th><th>Pre-booking</th><th>Vol</th><th>Lấy ở</th><th>Tạo bởi</th><th></th></tr></thead><tbody>';
+  let h='<div class="bk-tw"><table class="bk-tbl"><thead><tr><th>#</th><th>Job ID</th><th>Trạng thái</th><th>Tàu / Chuyến</th><th>ETD</th><th>Route</th><th>Carrier</th><th>Booking Party</th><th>Shipper</th><th>Tên hàng</th><th>Booking No</th><th>Pre-booking</th><th>Vol</th><th>Lấy ở</th><th>Tạo bởi</th><th></th></tr></thead><tbody>';
   rows.forEach(function(x,i){
     if(x.kind==='rev'){
       const l=x.r, v=x.rv;
@@ -50980,7 +52078,7 @@ function _bkTblReq(q,from,to){
         +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+_bkE(l.jobNo||'—')+'</b></td><td><span class="bk-chip" style="background:#FFEDD5;color:#C2410C">Revise</span></td>'
         +'<td><b>'+_bkE(l.vessel)+'</b><div class="s">'+_bkE(l.voy)+'</div></td><td class="nw">'+_bkFd(l.etd)+'</td>'
         +'<td class="nw">'+_bkE(l.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(l.pod||'')+'</td>'
-        +'<td>'+_bkE(l.carrier)+'</td><td>'+_bkE(l.bookingParty)+'</td><td>'+_bkE(l.shipper||l.supplier)+'</td>'
+        +'<td>'+_bkE(l.carrier)+'</td><td>'+_bkE(l.bookingParty)+'</td><td>'+_bkE(l.shipper||l.supplier)+'</td><td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(_bkLotBkNo(l))||'<span class="mut">—</span>')+'</td>'
         +'<td colspan="3" style="white-space:pre-wrap;overflow-wrap:anywhere;min-width:200px;color:#9A3412;font-weight:600" title="'+_bkE(v.note)+'">'+_bkE(String(v.note||'').length>160?String(v.note).slice(0,160)+'…':v.note)+'<div class="s">'+_rvFmt(v.ts)+'</div></td>'
         +'<td class="s2">'+_bkE(_rvWho(v.by))+'</td>'
@@ -50995,7 +52093,7 @@ function _bkTblReq(q,from,to){
         +'<td class="nw">'+_bkFd(r.etd)+'</td>'
         +'<td class="nw">'+_bkE(r.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(r.route||'')+'</td>'
         +'<td>'+_bkE(r.carrier)+(r.carrierRemark?'<div class="s" title="'+_bkE(r.carrierRemark)+'">'+_bkE(r.carrierRemark)+'</div>':'')+'</td>'
-        +'<td>'+_bkE(r.bookingParty)+'</td><td>'+_bkE(r.shipper)+'</td>'
+        +'<td>'+_bkE(r.bookingParty)+'</td><td>'+_bkE(r.shipper)+'</td><td>'+(_bkE(r.tenHang)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(r.bookingNo)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(r.preBookingNo)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw">'+_bkE(r.vol||1)+' x '+_bkE(r.typeCont||'')+(r.qty>1?'<div class="s">#'+_bkE(r.seq||1)+'/'+_bkE(r.qty)+'</div>':'')+'</td>'
@@ -51008,7 +52106,7 @@ function _bkTblReq(q,from,to){
         +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+_bkE(l.jobNo||'—')+'</b></td><td><span class="bk-chip bkq">Booking request</span><div class="s">lô cũ</div></td>'
         +'<td><b>'+_bkE(l.vessel)+'</b><div class="s">'+_bkE(l.voy)+'</div></td><td class="nw">'+_bkFd(l.etd)+'</td>'
         +'<td class="nw">'+_bkE(l.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(l.pod||'')+'</td>'
-        +'<td>'+_bkE(l.carrier)+'</td><td>'+_bkE(l.bookingParty)+'</td><td>'+_bkE(l.shipper||l.supplier)+'</td>'
+        +'<td>'+_bkE(l.carrier)+'</td><td>'+_bkE(l.bookingParty)+'</td><td>'+_bkE(l.shipper||l.supplier)+'</td><td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(_bkLotBkNo(l))||'<span class="mut">—</span>')+'</td><td class="mut">—</td>'
         +'<td class="nw">'+_bkE(_bkLotVol(l))+'</td><td class="mut">—</td><td class="s2">'+_bkE((l.createdBy||'').split('@')[0])+'</td>'
         +'<td class="act" onclick="event.stopPropagation()"><button class="btn sm" onclick="_bkOpenLot(\''+l._id+'\')"><i class="ti ti-external-link"></i> Mở lô</button></td></tr>';
@@ -51201,7 +52299,6 @@ function _bkRenderForm(){
     '<div class="bk-sec"><div class="bk-sh"><i class="ti ti-circle-check"></i> Hoàn tất để chuyển sang Standby / Confirm</div>'
     +'<div class="bk-note" style="margin-bottom:8px">Cần: <b>Booking No</b>, <b>file booking</b>, <b>Tên hàng</b>. Khi chuyển, hệ thống tạo lô XK với đầy đủ thông tin tàu/lịch bên trên.</div>'
     +'<div class="bk-g">'
-      +'<div class="bk-f"><label>Tên hàng</label>'+(cargoNames.length?_bkSel('bkTenHang',cargoNames,q.tenHang||'','— Chọn tên hàng —',!canP):'<input type="text" id="bkTenHang" value="'+_bkE(q.tenHang||'')+'"'+(!canP?' disabled':'')+'/>')+'</div>'
       +'<div class="bk-f"><label>Cnee <span class="mut">(không bắt buộc)</span></label><select id="bkCnee"'+(!canP?' disabled':'')+'></select></div>'
       +'<div class="bk-f full"><label>File booking <span class="req">*</span></label><input type="file" id="bkFile" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"'+(!canP?' disabled':'')+'/>'+hasFileNote+'</div>'
     +'</div></div>'
@@ -51233,6 +52330,9 @@ function _bkRenderForm(){
           +'<div class="bk-f"><label>Vol / booking <span class="req">*</span></label><input type="number" id="bkVol" min="1" value="'+_bkE(q.vol||1)+'"'+dis+'/></div>'
           +(isNew?'<div class="bk-f"><label>Số booking cần lấy <span class="req">*</span></label><input type="number" id="bkQty" min="1" max="30" value="1" oninput="_bkQtyChange()"/></div>':'<div class="bk-f"><label>Số thứ tự</label><input type="text" disabled value="'+(q.qty>1?('#'+(q.seq||1)+' / '+q.qty):'1 / 1')+'"/></div>')
         +'</div>'
+        +'<div class="bk-g" style="margin-top:8px"><div class="bk-f full"><label>Tên hàng <span class="mut">(chọn từ danh mục tên hàng — bắt buộc khi chuyển sang Standby / Confirm)</span></label>'
+          +(cargoNames.length?_bkSel('bkTenHang',(q.tenHang&&cargoNames.indexOf(q.tenHang)<0)?cargoNames.concat([q.tenHang]):cargoNames,q.tenHang||'','— Chọn tên hàng —',ro):'<input type="text" id="bkTenHang" value="'+_bkE(q.tenHang||'')+'" placeholder="Chưa có danh mục tên hàng — nhập tay"'+dis+'/>')
+        +'</div></div>'
         +'<div class="bk-f" style="margin-top:8px"><label>Trạng thái lấy booking <span class="req">*</span></label>'
           +'<div class="bk-seg" id="bkIntent"><button type="button" class="'+(intent==='Standby'?'on sb':'')+'" data-v="Standby" onclick="_bkPickIntent(this)"'+dis+'><b>Standby</b><span>Doc cus lấy booking và để standby</span></button>'
           +'<button type="button" class="'+(intent==='Confirm'?'on cf':'')+'" data-v="Confirm" onclick="_bkPickIntent(this)"'+dis+'><b>Confirm</b><span>Release cho Booking Party / Shipper ngay khi có booking</span></button></div></div>'
@@ -51379,6 +52479,8 @@ function _bkValidateBase(d,needAll){
   else if(shl.indexOf(d.shipper)<0)m.push('Shipper "'+d.shipper+'" không nằm trong danh sách Shipper của CRM — chọn từ danh sách');
   if(!d.typeCont)m.push('Type cont');
   if(!(d.vol>=1))m.push('Vol (≥ 1)');
+  const cn=(window._cargoNames||[]).map(function(n){return n.name||n;});
+  if(d.tenHang&&cn.length&&cn.indexOf(d.tenHang)<0&&!(window._bkForm&&window._bkForm.q&&window._bkForm.q.tenHang===d.tenHang))m.push('Tên hàng "'+d.tenHang+'" không nằm trong danh mục tên hàng — chọn từ danh sách');
   return m;
 }
 
@@ -51392,7 +52494,7 @@ async function _bkSave(){
     vesselId:d.v._id, vessel:d.v.vessel||'', voy:d.v.voy||'', etd:d.v.etd||'', pol:d.v.pol||'',
     route:d.route, carrier:d.carrier, carrierRemark:d.carrierRemark,
     bookingParty:d.bookingParty, shipper:d.shipper,
-    cargoType:d.cargoType, typeCont:d.typeCont, vol:d.vol, intent:d.intent,
+    cargoType:d.cargoType, typeCont:d.typeCont, vol:d.vol, intent:d.intent, tenHang:d.tenHang,
     updatedAt:now, updatedBy:by
   };
   setLoading(true,'Đang lưu...');
@@ -51723,7 +52825,7 @@ function _vtRenderServiceHtml(vessels,todayIso){
     const closed=!!window._vtSvcClosed[k];
     const cars=[]; list.forEach(function(v){(v.carriers||[]).forEach(function(c){if(c&&cars.indexOf(c)<0)cars.push(c);});});
     const vesN=[]; list.forEach(function(v){const n=(v.vessel||'').toUpperCase(); if(n&&vesN.indexOf(n)<0)vesN.push(n);});
-    const body=closed?'':('<table class="vt2-voytable"><thead><tr><th>Vessel</th><th>Voyage</th><th>Carrier</th><th>ETD</th><th>POL → POD</th><th>Status</th></tr></thead><tbody>'
+    const body=closed?'':('<table class="vt2-voytable"><thead><tr><th>Vessel</th><th>Voyage</th><th>Carrier</th><th>ETD</th><th>POL → POD</th><th>Status</th>'+(_bkCanCreate()?'<th>Thao tác</th>':'')+'</tr></thead><tbody>'
       +list.map(function(v){
         const st=_vtVoyageStatus(v,todayIso), sel=window._vtSelectedVoyId===v._id, pod=((v.pods||[])[0]||{}).pod||'—';
         return '<tr class="'+(sel?'selected':'')+'" onclick="_vtSelectVoyage(\''+v._id+'\')">'
@@ -51732,7 +52834,9 @@ function _vtRenderServiceHtml(vessels,todayIso){
           +'<td>'+_bkE((v.carriers||[]).join(', ')||'—')+'</td>'
           +'<td>'+fmt(v.etd)+'</td>'
           +'<td style="white-space:nowrap">'+_bkE(v.pol||'—')+' → '+_bkE(pod)+'</td>'
-          +'<td><span class="vt2-status '+st+'">'+VT_STATUS_LABEL[st]+'</span></td></tr>';
+          +'<td><span class="vt2-status '+st+'">'+VT_STATUS_LABEL[st]+'</span></td>'
+          +(_bkCanCreate()?'<td onclick="event.stopPropagation()"><button class="vt2-rowbtn bkreq" onclick="_bkOpenNew(\''+v._id+'\')" title="Tạo booking request cho chuyến này"><i class="ti ti-ticket"></i> Booking</button></td>':'')
+          +'</tr>';
       }).join('')+'</tbody></table>');
     return '<div class="vt2-vrow">'
       +'<div class="vt2-vrow-hd'+(closed?'':' open')+'" onclick="window._vtSvcClosed[\''+keyEsc+'\']=!window._vtSvcClosed[\''+keyEsc+'\'];renderVesselTool()">'
@@ -58593,7 +59697,7 @@ body.ui2 #u2ShipHead .act button:disabled{opacity:.45;cursor:not-allowed}
 body.ui2 #xuat-list-view .ws-cta-row{display:none!important}
 body.ui2 #xuat-list-view .toolbar>button[onclick*="vst_no"],
 body.ui2 #xuat-list-view .toolbar>button[onclick*="doc_pending"],
-body.ui2 #xuat-list-view .toolbar>button[onclick*="exportLotListExcel"],
+body.ui2 #xuat-list-view .toolbar>button[onclick*="openLotReport"],
 body.ui2 #xuat-list-view .toolbar>div[style*="width:1px"]{display:none!important}
 /* lưới: thanh công cụ trải full-width, bảng bên trái, cột phải */
 body.ui2 #xuat-list-view .ws-layout{display:grid;grid-template-columns:28px minmax(0,1fr) 340px 28px;column-gap:0;row-gap:0;align-items:start;grid-template-rows:auto auto 1fr auto}
@@ -59374,7 +60478,7 @@ body.ui2 #loginWrap .login-card label[style*="inline-flex"] input{accent-color:#
 }
 
 /* A 3.29 — Service Report: dải tab (Trucking/SCY/C-O/Phyto/Fumi) nền đục ~80% để hình chìm không chồng lên chữ */
-body.ui2 #page-service-report #svcReportTabSwitch{background:rgba(11,31,75,.8)!important;border:1px solid rgba(169,201,255,.28)!important;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+body.ui2 #page-service-report #svcReportTabSwitch{background:rgba(11,31,75,.3)!important;border:1px solid rgba(169,201,255,.28)!important;backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
 </style>
 <script id="ui2-js">
 /* ═══ A 3.13 — GIAO DIỆN MỚI "HẢI TRÌNH": lớp bật/tắt + Dashboard mới (chỉ ĐỌC dữ liệu có sẵn, không ghi gì) ═══
@@ -59700,7 +60804,7 @@ function origBtn(k){
   var lv=g('xuat-list-view'); if(!lv)return null;
   if(k==='vst')return q('.toolbar>button[onclick*="vst_no"]',lv);
   if(k==='doc')return q('.toolbar>button[onclick*="doc_pending"]',lv);
-  if(k==='xl')return q('.toolbar>button[onclick*="exportLotListExcel"]',lv);
+  if(k==='xl')return q('.toolbar>button[onclick*="openLotReport"]',lv);
   if(k==='bulk')return q('.ws-cta-ghost',lv);
   if(k==='add')return q('.ws-cta-solid',lv);
   return null;
@@ -59709,10 +60813,10 @@ function syncDisabled(h){
   ['bulk','add','xl'].forEach(function(k){ var b=q('[data-u2s="'+k+'"]',h), o=origBtn(k); if(b)b.disabled=!!(o&&o.disabled); });
 }
 
-var XL_SVG='<svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M7 2h12l8 8v17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3z" fill="#1D8F5B"/><path d="M19 2l8 8h-5a3 3 0 0 1-3-3z" fill="#8FE0B7"/><rect x="8" y="13" width="14" height="11" rx="1.6" fill="#fff"/><rect x="8" y="13" width="14" height="4" rx="1.6" fill="#BFEBD5"/><path d="M8 17h14M8 20.5h14M13 13v11M17.5 13v11" stroke="#1D8F5B" stroke-width="1.2"/><circle cx="25" cy="25" r="6.3" fill="#F5B53F" stroke="#0B1F4B" stroke-width="1.4"/><path d="M25 21.9v5.9M22.5 25.3l2.5 2.6 2.5-2.6" stroke="#0B1F4B" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+var XL_SVG='<svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M7 2h12l8 8v17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3z" fill="#3B82F6"/><path d="M19 2l8 8h-5a3 3 0 0 1-3-3z" fill="#BFDBFE"/><rect x="8" y="13" width="14" height="11" rx="1.6" fill="#fff"/><rect x="10.3" y="18.5" width="2.6" height="4.3" rx=".6" fill="#2563EB"/><rect x="14.2" y="15.5" width="2.6" height="7.3" rx=".6" fill="#22C55E"/><rect x="18.1" y="17.2" width="2.6" height="5.6" rx=".6" fill="#F5B53F"/><circle cx="25" cy="25" r="6.3" fill="#F5B53F" stroke="#0B1F4B" stroke-width="1.4"/><path d="M25 21.9v5.9M22.5 25.3l2.5 2.6 2.5-2.6" stroke="#0B1F4B" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function ensureXl(){
   var lv=g('xuat-list-view'); if(!lv)return; var tb=q('.toolbar',lv); if(!tb||q('.u2-xl',tb))return;
-  var b=document.createElement('button'); b.type='button'; b.className='u2-xl'; b.title='Xuất Excel'; b.setAttribute('aria-label','Xuất Excel'); b.innerHTML=XL_SVG;
+  var b=document.createElement('button'); b.type='button'; b.className='u2-xl'; b.title='Report — xuất báo cáo (Excel / PDF)'; b.setAttribute('aria-label','Report'); b.innerHTML=XL_SVG;
   b.addEventListener('click',function(){ var o=origBtn('xl'); if(o&&!o.disabled)o.click(); });
   var sel=g('fst_xuat'); if(sel&&sel.parentNode)sel.parentNode.insertBefore(b,sel.nextSibling); else tb.appendChild(b);
 }
