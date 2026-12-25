@@ -452,10 +452,11 @@ function loadServices(){
     if(snap.exists && Array.isArray(snap.data().list) && snap.data().list.length){
       const list=snap.data().list;
       // Merge: keep built-in keys, apply saved code/default/name, add custom ones
-      SVCS=list.map(function(s){return {key:s.key,name:s.name||'',code:(s.code||'').toUpperCase(),default:!!s.default,custom:!!s.custom};});
+      SVCS=list.map(function(s){return {key:s.key,name:s.name||'',code:(s.code||'').toUpperCase(),default:!!s.default,custom:!!s.custom,group:s.group||''};});
     }
     // Ensure every service has a code
     SVCS.forEach(function(s){if(!s.code)s.code=genSvcCode(s.name,SVCS.filter(function(x){return x!==s;}));});
+    SVCS.forEach(function(s){ if(!s.group)s.group=_svcSeedGroup(s); });   // A 3.33: nhóm ban đầu theo mã
     var _catalogDirty=false;
 
     // ── Dọn dẹp dịch vụ trùng CODE (vd lỡ tạo ra 2 dòng cùng mã "BIL") ──
@@ -1450,7 +1451,7 @@ async function saveServices(){
   // QUAN TRỌNG: loại bỏ entry lotScoped (dịch vụ tạo tạm từ trong 1 lô hàng cụ thể — thêm dịch vụ
   // trùng/mới) trước khi ghi vào Firestore. Đây là chốt chặn CUỐI CÙNG đảm bảo các entry tạm này
   // không bao giờ bị lưu vĩnh viễn vào Danh mục dịch vụ chung, bất kể hàm này được gọi từ đâu.
-  const list=SVCS.filter(function(s){return !s.lotScoped&&!s._orphan;}).map(function(s){return {key:s.key,name:s.name||'',code:(s.code||'').toUpperCase(),default:!!s.default,custom:!!s.custom};});
+  const list=SVCS.filter(function(s){return !s.lotScoped&&!s._orphan;}).map(function(s){return {key:s.key,name:s.name||'',code:(s.code||'').toUpperCase(),default:!!s.default,custom:!!s.custom,group:_svcGroupOf(s)};});
   await db.collection('_config').doc('services').set({list:list,updatedAt:Date.now(),updatedBy:(currentUser?currentUser.email:'')},{merge:true});
 }
 window.saveServices=saveServices;
@@ -1463,13 +1464,16 @@ function renderSvcCatList(){
   // Loại bỏ entry lotScoped (tạo tạm từ trong 1 lô hàng cụ thể — VD thêm dịch vụ trùng/mới) khỏi
   // Danh mục dịch vụ chung — chúng KHÔNG PHẢI dịch vụ chính thức, chỉ tồn tại tạm trong bộ nhớ để
   // phục vụ hiển thị đúng lô đang mở, không nên xuất hiện/được lưu vào catalog dùng chung.
-  if(!_svcCatDraft)_svcCatDraft=SVCS.filter(function(s){return !s.lotScoped&&!s._orphan;}).map(function(s){return {key:s.key,name:s.name||'',code:(s.code||'').toUpperCase(),default:!!s.default,custom:!!s.custom};});
+  if(!_svcCatDraft)_svcCatDraft=SVCS.filter(function(s){return !s.lotScoped&&!s._orphan;}).map(function(s){return {key:s.key,name:s.name||'',code:(s.code||'').toUpperCase(),default:!!s.default,custom:!!s.custom,group:_svcGroupOf(s)};});
   const locked=!!window._svcCatalogLocked;
   const dis=locked?'disabled':'';
   box.innerHTML=_svcCatDraft.map(function(s,i){
-    return '<div style="display:grid;grid-template-columns:90px 1fr 110px 36px;gap:8px;margin-bottom:6px;align-items:center">'
+    const _gv=_svcGroupOf(s);
+    const _gsel='<select '+dis+' onchange="_svcCatSet('+i+',\'group\',this.value);renderSvcCatList()" style="font-size:12px;padding:6px 6px;'+(_gv?'':'border-color:#DC2626;color:#DC2626;')+'"><option value=""'+(_gv?'':' selected')+'>— Chọn nhóm —</option>'+SVC_GROUPS.map(function(g2){return '<option value="'+g2.k+'"'+(_gv===g2.k?' selected':'')+'>'+g2.label+'</option>';}).join('')+'</select>';
+    return '<div style="display:grid;grid-template-columns:90px 1fr 130px 110px 36px;gap:8px;margin-bottom:6px;align-items:center">'
       +'<input type="text" maxlength="3" value="'+(s.code||'').replace(/"/g,'&quot;')+'" '+dis+' oninput="_svcCatSet('+i+',\'code\',this.value.toUpperCase());this.value=this.value.toUpperCase()" placeholder="ABC" style="font-size:12px;text-transform:uppercase;text-align:center;font-weight:600"/>'
       +'<input type="text" value="'+(s.name||'').replace(/"/g,'&quot;')+'" '+dis+' oninput="_svcCatSet('+i+',\'name\',this.value)" placeholder="Tên dịch vụ" style="font-size:12px"/>'
+      +_gsel
       +'<div style="display:flex;justify-content:center"><button type="button" class="tgl '+(s.default?'on':'off')+'" '+dis+' onclick="_svcCatToggleDefault('+i+')"></button></div>'
       +'<button class="rac red" '+dis+' onclick="delSvcCatRow('+i+')" title="Xóa dịch vụ"><i class="ti ti-trash"></i></button>'
       +'</div>';
@@ -1496,7 +1500,7 @@ function addSvcCatRow(){
   if(window._svcCatalogLocked){toast('Danh mục dịch vụ đang khóa — bấm Mở khóa trước khi thêm','error');return;}
   if(!_svcCatDraft)_svcCatDraft=[];
   const key='custom_'+Date.now();
-  _svcCatDraft.push({key:key,name:'',code:'',default:false,custom:true});
+  _svcCatDraft.push({key:key,name:'',code:'',default:false,custom:true,group:''});
   renderSvcCatList();
 }
 window.addSvcCatRow=addSvcCatRow;
@@ -1528,10 +1532,12 @@ async function saveSvcCatalog(){
     // Giữ lại các entry lotScoped hiện có (dịch vụ tạm thêm trong 1 lô cụ thể — không thuộc Danh mục
     // chính thức) — _svcCatDraft chỉ chứa dịch vụ chính thức nên không được để mất chúng khi ghi đè SVCS.
     const lotScopedKept=SVCS.filter(function(s){return s.lotScoped||s._orphan;});
-    SVCS=_svcCatDraft.map(function(s){return {key:s.key,name:s.name.trim(),code:s.code,default:!!s.default,custom:!!s.custom};}).concat(lotScopedKept);
+    SVCS=_svcCatDraft.map(function(s){return {key:s.key,name:s.name.trim(),code:s.code,default:!!s.default,custom:!!s.custom,group:s.group||''};}).concat(lotScopedKept);
     await saveServices();
     setLoading(false);
-    toast('Đã lưu danh mục dịch vụ');
+    const _noGrp=_svcCatDraft.filter(function(x){return !_svcGroupOf(x);}).length;
+    toast('Đã lưu danh mục dịch vụ'+(_noGrp?(' — còn '+_noGrp+' dịch vụ chưa chọn nhóm'):''));
+    renderSvcCatList();
   }catch(e){setLoading(false);toast('Lỗi: '+e.message,'error');}
 }
 window.saveSvcCatalog=saveSvcCatalog;
@@ -1860,6 +1866,72 @@ function _svcGroupSort(list){
 }
 window._svcGroupSort=_svcGroupSort;
 
+// ═══ A 3.33 — NHÓM DỊCH VỤ (Shipping / Chứng từ / Vận hành): chọn nhóm ngay trong Danh mục dịch vụ ═══
+const SVC_GROUPS=[
+  {k:'ship',label:'Shipping',color:'#1D4ED8',bg:'rgba(29,78,216,.09)'},
+  {k:'doc', label:'Chứng từ',color:'#7C3AED',bg:'rgba(124,58,237,.09)'},
+  {k:'ops', label:'Vận hành',color:'#0F766E',bg:'rgba(15,118,110,.09)'}
+];
+// Gán nhóm ban đầu theo MÃ cho các dịch vụ chưa có nhóm (đã chốt với người dùng). Dịch vụ không có trong bảng này → "Chưa phân nhóm", người dùng tự chọn.
+const SVC_GROUP_SEED={ship:'OCF,THC,BIL,MNF,SEL,TLX,AMS,CSC,HAS,PHI,CSH',doc:'COO,PHY,FUM,HOA,KDT,DDL,DOC,CUS,TQN,HLD,ISR',ops:'SCY,SCK,CNN,TRA,TRC,SAL,LFO,LFF,LIF,WE1,WE2,CON'};
+const _SVC_SEED_MAP=(function(){ const m={}; Object.keys(SVC_GROUP_SEED).forEach(function(k){ SVC_GROUP_SEED[k].split(',').forEach(function(c){m[c]=k;}); }); return m; })();
+function _svcSeedGroup(s){
+  const code=((s&&s.code)||'').toUpperCase();
+  if(_SVC_SEED_MAP[code])return _SVC_SEED_MAP[code];
+  const base=code.replace(/\d+$/,'');   // bản nhân bản của dịch vụ (VD TRA2) theo nhóm của mã gốc
+  return (base&&base!==code&&_SVC_SEED_MAP[base])||'';
+}
+function _svcGroupOf(s){
+  if(!s)return '';
+  if(s.group&&SVC_GROUPS.some(function(g2){return g2.k===s.group;}))return s.group;
+  return _svcSeedGroup(s);
+}
+window._svcGroupOf=_svcGroupOf; window.SVC_GROUPS=SVC_GROUPS;
+// Tab Dịch vụ của lô: xếp theo nhóm + chèn tiêu đề nhóm; tự cập nhật khi thêm/xóa/đổi dòng (MutationObserver)
+function _svcRegroup(grid){
+  if(!grid||grid._rgBusy)return;
+  const rowKey=function(el){ const m=/^srow_(.+)$/.exec(el.id||''); return m?m[1]:null; };
+  const kids=Array.from(grid.children).filter(function(el){return !el.classList.contains('svc-grp-h');});
+  if(!kids.some(rowKey))return;
+  const items=kids.map(function(el,i){
+    const k=rowKey(el); const s=k?SVCS.find(function(x){return x.key===k;}):null;
+    const gk=_svcGroupOf(s); const gi=SVC_GROUPS.findIndex(function(g2){return g2.k===gk;});
+    const rk=(gi===0&&typeof _svcShippingCostRank==='function')?_svcShippingCostRank(s):-1;
+    return {el:el,i:i,g:gi<0?99:gi,r:rk<0?999:rk};
+  });
+  items.sort(function(a,b){ return a.g-b.g||a.r-b.r||a.i-b.i; });
+  const seq=[]; let last=null; const counts={};
+  items.forEach(function(it){ counts[it.g]=(counts[it.g]||0)+1; });
+  items.forEach(function(it){
+    if(it.g!==last){
+      last=it.g;
+      const g2=SVC_GROUPS[it.g];
+      const h=document.createElement('div'); h.className='svc-grp-h'; h.setAttribute('data-g',g2?g2.k:'none');
+      const col=g2?g2.color:'#64748B', bg=g2?g2.bg:'rgba(100,116,139,.1)';
+      h.style.cssText='display:flex;align-items:center;gap:8px;margin:'+(seq.length?'14px':'2px')+' 0 6px;padding:5px 10px;border-radius:8px;background:'+bg+';border-left:3px solid '+col+';font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:'+col;
+      h.innerHTML='<span>'+(g2?g2.label:'Chưa phân nhóm')+'</span><span style="font-weight:600;opacity:.75;text-transform:none;letter-spacing:0">· '+counts[it.g]+' dịch vụ'+(g2?'':' — chọn nhóm trong Cài đặt → Danh mục dịch vụ')+'</span>';
+      seq.push(h);
+    }
+    seq.push(it.el);
+  });
+  const cur=Array.from(grid.children);
+  // so sánh theo nội dung (tiêu đề nhóm được tạo mới mỗi lần nên không so theo tham chiếu) — tránh lặp vô hạn với MutationObserver
+  const same=function(a,b){ return a===b||(a.classList.contains('svc-grp-h')&&b.classList.contains('svc-grp-h')&&a.getAttribute('data-g')===b.getAttribute('data-g')&&a.innerHTML===b.innerHTML); };
+  if(cur.length===seq.length&&cur.every(function(el,i){return same(el,seq[i]);}))return;
+  grid._rgBusy=true;
+  if(grid._rgObs)grid._rgObs.disconnect();
+  try{ cur.forEach(function(el){ if(el.classList.contains('svc-grp-h'))el.remove(); }); const frag=document.createDocumentFragment(); seq.forEach(function(el){frag.appendChild(el);}); grid.appendChild(frag); }
+  finally{ grid._rgBusy=false; if(grid._rgObs)grid._rgObs.observe(grid,{childList:true}); }
+}
+function _svcGroupAttach(){
+  const grid=document.getElementById('detailSvcGrid'); if(!grid)return;
+  _svcRegroup(grid);
+  if(grid._rgObs)return;
+  grid._rgObs=new MutationObserver(function(){ _svcRegroup(grid); });
+  grid._rgObs.observe(grid,{childList:true});
+}
+window._svcRegroup=_svcRegroup; window._svcGroupAttach=_svcGroupAttach;
+
 // ── Ràng buộc: lô có "lệnh SCY" (tab SCY đã chọn Sà lan cho ít nhất 1 dòng) HOẶC có dịch vụ
 // Trucking mã TRA/TRC đang BẬT ở tab Dịch vụ → bắt buộc phải có dịch vụ tương ứng + NCC đầy đủ.
 // Trả về chuỗi lỗi (để chặn lưu) nếu thiếu, hoặc null nếu hợp lệ. Dùng chung cho saveDetailSvc() và
@@ -2177,7 +2249,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.31';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.33';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -7425,6 +7497,7 @@ bodyHtml=(_fxIsNewLot(r)?_fxInvBoxHtml(r):('<div style="display:flex;align-items
   <div class="dtabs">${tabsHtml}</div>
   <div class="detail-body">${bodyHtml}</div>`;
 
+  if(detailTab==='svc') setTimeout(_svcGroupAttach,0);   // A 3.33: chia nhóm dịch vụ
   // After render, update fp total if on price tab
   if(detailTab==='price'){
     setTimeout(updDetailFpTotal, 50);
@@ -36560,9 +36633,9 @@ function renderSettings(){
       +'<button class="btn" onclick="addSvcCatRow()" '+(window._svcCatalogLocked?'disabled':'')+'><i class="ti ti-plus"></i> Thêm dịch vụ</button>'
       +'<button class="btn" onclick="scanOrphanSvcs()"><i class="ti ti-refresh"></i> Quét & đồng bộ lô cũ</button>'
       +'<button class="btn pri" onclick="saveSvcCatalog()" '+(window._svcCatalogLocked?'disabled':'')+'><i class="ti ti-check"></i> Lưu danh mục dịch vụ</button>',
-      '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:.6rem">Mỗi dịch vụ có mã 3 chữ cái. Bật <b>Mặc định</b> để tự xuất hiện khi tạo lô hàng mới.'
+      '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:.6rem">Mỗi dịch vụ có mã 3 chữ cái. Bật <b>Mặc định</b> để tự xuất hiện khi tạo lô hàng mới. Chọn <b>Nhóm</b> (Shipping / Chứng từ / Vận hành) để tab Dịch vụ của lô tự chia theo nhóm; dịch vụ viền đỏ là chưa chọn nhóm.'
       +(window._svcCatalogLocked?' <span style="color:var(--red);font-weight:600"><i class="ti ti-lock" style="font-size:11px"></i> Danh mục đang KHÓA — bấm "Mở khóa" để chỉnh sửa.</span>':'')+'</div>'
-      +'<div style="display:grid;grid-template-columns:90px 1fr 110px 36px;gap:8px;padding:0 2px 4px;font-size:10px;font-weight:600;color:var(--text-tertiary);text-transform:uppercase"><div>Mã</div><div>Tên dịch vụ</div><div style="text-align:center">Mặc định</div><div></div></div>'
+      +'<div style="display:grid;grid-template-columns:90px 1fr 130px 110px 36px;gap:8px;padding:0 2px 4px;font-size:10px;font-weight:600;color:var(--text-tertiary);text-transform:uppercase"><div>Mã</div><div>Tên dịch vụ</div><div>Nhóm</div><div style="text-align:center">Mặc định</div><div></div></div>'
       +'<div id="svcCatList"></div>'
     )
     +stgBox('ports','ti-anchor','Danh mục Các cảng và ICD',
@@ -37243,7 +37316,9 @@ const BACKUP_COLLECTIONS=[
   {name:'_aiUsage',    label:'Lượt quét ảnh AI'},
 ];
 // Restore chế độ "Thay thế" KHÔNG bao giờ xóa các nhóm định danh / cấu hình này (tránh khóa người dùng khỏi hệ thống)
-const BACKUP_NO_DELETE={users:1,profiles:1,usernameMap:1,userDevices:1,_config:1,_aiUsage:1};
+const BACKUP_NO_DELETE={users:1,profiles:1,usernameMap:1,userDevices:1,_config:1,_aiUsage:1,personalNotes:1,personalCalendarTasks:1};
+// A 3.32: dữ liệu riêng tư theo từng người (Rules chỉ cho chủ sở hữu đọc) — backup chỉ lấy bản của người đang backup
+const BACKUP_PRIVATE_OWN={personalNotes:1,personalCalendarTasks:1};
 // 2 doc thông tin của chính chức năng sao lưu — không đưa vào file backup
 const BACKUP_SKIP_DOCS={_config:{backupMeta:1,restoreLog:1}};
 
@@ -37303,7 +37378,7 @@ const _bkEsc=function(x){return String(x==null?'':x).replace(/[&<>"]/g,function(
 async function _bkCollect(names,onProgress,extra){
   const list=BACKUP_COLLECTIONS.filter(function(c){return !names||names.indexOf(c.name)>=0;})
     .concat((extra||[]).filter(function(n){return !BACKUP_COLLECTIONS.some(function(c){return c.name===n;});}).map(function(n){return {name:n,label:n,extra:true};}));
-  const meta={version:3,appName:'COCOSEA',appBuild:window.APP_BUILD||'',createdAt:new Date().toISOString(),createdBy:(currentUser&&currentUser.email)||'',counts:{},failed:{},skipped:{},unreadable:{},extraCollections:[]};
+  const meta={version:3,appName:'COCOSEA',appBuild:window.APP_BUILD||'',createdAt:new Date().toISOString(),createdBy:(currentUser&&currentUser.email)||'',counts:{},failed:{},skipped:{},unreadable:{},extraCollections:[],privateOwn:{}};
   const cols={}; let total=0;
   for(const col of list){
     if(onProgress)onProgress(col);
@@ -37316,6 +37391,15 @@ async function _bkCollect(names,onProgress,extra){
       if(col.extra)meta.extraCollections.push(col.name);
     }catch(e){
       if(col.extra){ meta.unreadable[col.name]=(e&&e.message)||String(e); continue; }   // nhóm chỉ máy chủ ghi/đọc (nhật ký hệ thống) — không tính là lỗi backup
+      if(BACKUP_PRIVATE_OWN[col.name]){   // A 3.32: Rules chỉ cho đọc doc của chính mình → lấy riêng doc của người đang backup
+        const mine=[];
+        try{
+          const did=(typeof _notesSanitizeEmail==='function')?_notesSanitizeEmail(currentUser&&currentUser.email):'';
+          if(did){ const sn=await db.collection(col.name).doc(did).get(); if(sn.exists)mine.push({id:sn.id,data:_bkEnc(sn.data())}); }
+          cols[col.name]=mine; meta.counts[col.name]=mine.length; total+=mine.length; meta.privateOwn[col.name]=mine.length;
+        }catch(e2){ meta.unreadable[col.name]=(e2&&e2.message)||String(e2); meta.privateOwn[col.name]=0; }
+        continue;
+      }
       cols[col.name]=[]; meta.counts[col.name]=0;
       meta.failed[col.name]=(e&&e.message)||String(e);
       console.warn('Backup lỗi:',col.name,e);
@@ -37325,7 +37409,7 @@ async function _bkCollect(names,onProgress,extra){
   const parts=[head.slice(0,-1)+',"collections":{'];
   list.filter(function(col){return cols[col.name]!==undefined;}).forEach(function(col,i){ parts.push((i?',':'')+JSON.stringify(col.name)+':'+JSON.stringify(cols[col.name])); });
   parts.push('}}');
-  return {meta:meta,total:total,blob:new Blob(parts,{type:'application/json;charset=utf-8'}),failedNames:Object.keys(meta.failed)};
+  return {meta:meta,total:total,cols:cols,blob:new Blob(parts,{type:'application/json;charset=utf-8'}),failedNames:Object.keys(meta.failed)};
 }
 function _bkDownload(blob,filename){
   const url=URL.createObjectURL(blob);
@@ -37761,25 +37845,62 @@ async function _bkFetchBytes(url,expect){
   throw lastErr||new Error('không tải được');
 }
 
-// Liệt kê MỌI file trên Storage (từ gốc; nếu Rules không cho liệt kê gốc thì thử từng thư mục đã biết)
-async function _bkListStorage(onProgress){
-  const items=[], failed=[];
-  const walk=async function(ref){
+// Liệt kê MỌI file trên Storage: từ gốc → từng thư mục đã biết → (A 3.32) gián tiếp theo thư mục lô/avatar + đường dẫn file ghi trong Firestore
+async function _bkListStorage(onProgress,fsRes){
+  const items=[], failed=[], seen={};
+  const add=function(it){ if(it&&!seen[it.fullPath]){ seen[it.fullPath]=1; items.push(it); } };
+  const walk=async function(ref,quiet){
     _bkChk();
     let res;
     try{ res=await ref.listAll(); }
-    catch(e){ failed.push({path:ref.fullPath||'/',msg:(e&&e.message)||String(e)}); return false; }
-    res.items.forEach(function(it){items.push(it);});
+    catch(e){ if(!quiet)failed.push({path:ref.fullPath||'/',msg:(e&&e.message)||String(e)}); return false; }
+    res.items.forEach(add);
     if(onProgress)onProgress(items.length);
-    for(const p of res.prefixes){ await walk(p); }
+    for(const p of res.prefixes){ await walk(p,quiet); }
     return true;
   };
   const rootOk=await walk(storage.ref());
+  let indirect='';
   if(!rootOk){
     failed.length=0;
     for(const p of BK_STORAGE_PREFIXES){ await walk(storage.ref().child(p)); }
+    if(failed.length&&fsRes&&fsRes.cols){
+      // Rules thường chỉ cho liệt kê đúng độ sâu đã khai báo (vd lot-docs/{tt}/{lotId}) → liệt kê từng thư mục lô / avatar theo id trong dữ liệu
+      const before=items.length; let tried=0, okCnt=0;
+      const lotCols=[['xuat','lots_xuat'],['nhap','lots_nhap']];
+      const jobs=[];
+      lotCols.forEach(function(lc){ ((fsRes.cols[lc[1]])||[]).forEach(function(d){ jobs.push('lot-docs/'+lc[0]+'/'+d.id); jobs.push('dn-uploads/'+lc[0]+'/'+d.id); }); });
+      const uids={}; ((fsRes.cols.users)||[]).forEach(function(d){ uids[d.id]=1; if(d.data&&d.data.uid)uids[d.data.uid]=1; });
+      Object.keys(uids).forEach(function(u){ jobs.push('avatars/'+u); });
+      await _bkPool(jobs,8,async function(path){ tried++; if(await walk(storage.ref().child(path),true))okCnt++; });
+      // đường dẫn file ghi sẵn trong Firestore (URL tải về chứa token — không phụ thuộc Rules)
+      let urlN=0;
+      try{
+        const txt=await fsRes.blob.text();
+        const bucket=((storage.app&&storage.app.options&&storage.app.options.storageBucket)||(firebase.app().options||{}).storageBucket||'');
+        const re=/https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/([^\/"\\\s]+)\/o\/([^?"\\\s]+)\?[^"\\\s]*/g; let m; const byPath={};
+        while((m=re.exec(txt))){ if(bucket&&m[1]!==bucket)continue; let pth=''; try{pth=decodeURIComponent(m[2]);}catch(e){continue;} if(!byPath[pth])byPath[pth]=m[0].replace(/&amp;/g,'&'); }
+        Object.keys(byPath).forEach(function(pth){ if(!seen[pth]){ add(_bkUrlItem(pth,byPath[pth])); urlN++; } });
+      }catch(e){ console.warn('quét URL Storage lỗi',e); }
+      if(onProgress)onProgress(items.length);
+      if(items.length>before||okCnt>0||urlN>0){ failed.length=0; indirect=okCnt+'/'+tried+' thư mục lô/avatar liệt kê được, '+urlN+' file theo đường dẫn trong dữ liệu'; }
+    }
   }
-  return {items:items,failed:failed};
+  return {items:items,failed:failed,indirect:indirect};
+}
+// Phần tử file Storage dựng từ URL (không liệt kê được): metadata lấy qua SDK, lỗi thì qua REST bằng token trong URL
+function _bkUrlItem(path,url){
+  const ref=storage.ref().child(path);
+  return {fullPath:path,
+    getMetadata:async function(){
+      try{ return await ref.getMetadata(); }
+      catch(e){
+        const base=url.split('?')[0], tk=(url.match(/[?&]token=([^&]+)/)||[])[1];
+        const r=await fetch(base+(tk?('?alt=json&token='+tk):'?alt=json')); if(!r.ok)throw new Error('HTTP '+r.status);
+        const j=await r.json(); return {size:j.size,contentType:j.contentType,md5Hash:j.md5Hash,updated:j.updated,customMetadata:j.metadata||null};
+      }
+    },
+    getDownloadURL:async function(){ return url; }};
 }
 
 async function backupFull(){
@@ -37800,9 +37921,31 @@ async function backupFull(){
     const known={}; BACKUP_COLLECTIONS.forEach(function(c){known[c.name]=1;});
     const extra=info?info.collections.filter(function(n){return !known[n];}):[];
 
+    // 2a) Firestore (đọc trước để có gợi ý liệt kê Storage)
+    const colNames=BACKUP_COLLECTIONS.map(function(c){return c.name;});
+    const fsRes=await _bkCollect(null,function(col){pg.set('Đang đọc dữ liệu Firestore: '+_bkEsc(col.label)+'...',10+Math.round(15*(colNames.indexOf(col.name)+1)/(colNames.length+1)));},extra);
+    if(fsRes.failedNames.length){ incomplete=true; const m=fsRes.failedNames.length+' nhóm Firestore đọc lỗi: '+fsRes.failedNames.join(', '); warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
+    pg.log('✓ Firestore: '+fsRes.total+' documents / '+Object.keys(fsRes.meta.counts).length+' nhóm');
+    const unread=Object.keys(fsRes.meta.unreadable||{});
+    const privN=Object.keys(fsRes.meta.privateOwn||{});
+    if(privN.length)pg.log('ℹ Dữ liệu riêng tư của từng người ('+_bkEsc(privN.join(', '))+') chỉ có bản của bạn (Rules không cho Admin đọc của người khác) — bản của người khác không bị xóa khi restore.');
+    if(unread.length){ const m='Nhóm chỉ máy chủ đọc được (không nằm trong backup): '+unread.join(', ')+' — thường là nhật ký hệ thống do Cloud Function ghi.'; pg.log('ℹ '+_bkEsc(m)); }
+    // Đối chiếu số document với máy chủ
+    const mismatch=[];
+    if(info&&info.counts){
+      Object.keys(fsRes.meta.counts).forEach(function(n){
+        const srv=info.counts[n]; if(srv==null)return;
+        if(fsRes.meta.privateOwn&&fsRes.meta.privateOwn[n]!==undefined)return;   // dữ liệu riêng tư từng người: không đối chiếu
+        const have=fsRes.meta.counts[n]+((fsRes.meta.skipped||{})[n]||0);
+        if(have!==srv)mismatch.push(n+': máy chủ '+srv+' / backup '+have);
+      });
+    }
+    if(mismatch.length){ incomplete=true; const m='Số document KHÔNG khớp với máy chủ ('+mismatch.join('; ')+') — có thể do người khác đang sửa dữ liệu lúc backup; nên backup lại.'; warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
+    else if(info)pg.log('✓ Số document khớp với máy chủ ở mọi nhóm');
+
     // 2) Liệt kê file Storage
     pg.set('Đang liệt kê file trên Firebase Storage...',6);
-    const lst=await _bkListStorage(function(n){pg.set('Đang liệt kê file trên Firebase Storage... '+n+' file',6);});
+    const lst=await _bkListStorage(function(n){pg.set('Đang liệt kê file trên Firebase Storage... '+n+' file',6);},fsRes);
     if(lst.failed.length){ incomplete=true; const m='Không liệt kê được thư mục Storage: '+lst.failed.map(function(f){return f.path;}).join(', ')+' (kiểm tra Storage Rules cho phép Admin đọc).'; warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
     const metas=[]; const stFailed=[];
     await _bkPool(lst.items,6,async function(it,k){
@@ -37815,6 +37958,7 @@ async function backupFull(){
     metas.sort(function(a,b){return a.path<b.path?-1:1;});
     const totalBytes=metas.reduce(function(s,m){return s+m.size;},0);
     pg.log('✓ File Storage: '+metas.length+' file · '+_bkMB(totalBytes));
+    if(lst.indirect)pg.log('ℹ Rules không cho liệt kê thư mục Storage → đã liệt kê gián tiếp: theo thư mục của từng lô/avatar và theo đường dẫn file ghi trong dữ liệu ('+lst.indirect+'). File mồ côi không gắn với dữ liệu nào có thể không có trong backup.');
 
     // 3) Thử tải 1 file trước — nếu bị chặn CORS thì báo ngay, khỏi chờ hết rồi mới biết
     let storageOn=true;
@@ -37829,25 +37973,6 @@ async function backupFull(){
         }
       }
     }
-
-    // 4) Firestore
-    const colNames=BACKUP_COLLECTIONS.map(function(c){return c.name;});
-    const fsRes=await _bkCollect(null,function(col){pg.set('Đang đọc dữ liệu Firestore: '+_bkEsc(col.label)+'...',10+Math.round(15*(colNames.indexOf(col.name)+1)/(colNames.length+1)));},extra);
-    if(fsRes.failedNames.length){ incomplete=true; const m=fsRes.failedNames.length+' nhóm Firestore đọc lỗi: '+fsRes.failedNames.join(', '); warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
-    pg.log('✓ Firestore: '+fsRes.total+' documents / '+Object.keys(fsRes.meta.counts).length+' nhóm');
-    const unread=Object.keys(fsRes.meta.unreadable||{});
-    if(unread.length){ const m='Nhóm chỉ máy chủ đọc được (không nằm trong backup): '+unread.join(', ')+' — thường là nhật ký hệ thống do Cloud Function ghi.'; pg.log('ℹ '+_bkEsc(m)); }
-    // Đối chiếu số document với máy chủ
-    const mismatch=[];
-    if(info&&info.counts){
-      Object.keys(fsRes.meta.counts).forEach(function(n){
-        const srv=info.counts[n]; if(srv==null)return;
-        const have=fsRes.meta.counts[n]+((fsRes.meta.skipped||{})[n]||0);
-        if(have!==srv)mismatch.push(n+': máy chủ '+srv+' / backup '+have);
-      });
-    }
-    if(mismatch.length){ incomplete=true; const m='Số document KHÔNG khớp với máy chủ ('+mismatch.join('; ')+') — có thể do người khác đang sửa dữ liệu lúc backup; nên backup lại.'; warn.push(m); pg.log('⚠ '+_bkEsc(m),'#C62828'); }
-    else if(info)pg.log('✓ Số document khớp với máy chủ ở mọi nhóm');
 
     // 5) Chia phần & đóng gói
     const filesToPack=storageOn?metas:[];
@@ -37874,7 +37999,7 @@ async function backupFull(){
           format:'cocosea-full-backup',version:4,createdAt:new Date().toISOString(),createdBy:(currentUser&&currentUser.email)||'',appBuild:window.APP_BUILD||'',stamp:stamp,parts:N,
           firestore:{file:'firestore.json',total:fsRes.total,counts:fsRes.meta.counts,failed:fsRes.meta.failed,skipped:fsRes.meta.skipped||{},extraCollections:fsRes.meta.extraCollections||[],unreadable:fsRes.meta.unreadable||{},serverCounts:info?info.counts:null},
           auth:{ok:!!info,error:infoErr,count:info?info.users.length:0,file:'auth.json'},
-          storage:{ok:storageOn&&!lst.failed.length&&!stFailed.length&&!packFailed.length,count:filesToPack.length-packFailed.length,totalBytes:totalBytes,
+          storage:{indirect:lst.indirect||'',ok:storageOn&&!lst.failed.length&&!stFailed.length&&!packFailed.length,count:filesToPack.length-packFailed.length,totalBytes:totalBytes,
             files:filesToPack.filter(function(m){return !m.failed;}).map(function(m){return {path:m.path,size:m.size,contentType:m.contentType,md5:m.md5,updated:m.updated,customMetadata:m.customMetadata,url:m.url,part:m.part};}),
             failed:lst.failed.concat(stFailed,packFailed),skippedByCors:!storageOn},
           complete:false,warnings:warn
