@@ -2249,7 +2249,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.34';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.35';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -2319,7 +2319,26 @@ const ROLES={
   doc:{label:'Doc',cls:'role-doc',perms:{addLot:true,editLot:true,deleteLot:false,editSvc:true,editSvcDesc:true,editCont:true,fillPrice:false,viewCost:false,viewInvoice:false,manageUsers:false,managePartners:false,manageFinance:false,export:false,svcCost:true,deleteSvc:false}},
   cus:{label:'Cus',cls:'role-cus',perms:{addLot:true,editLot:true,deleteLot:false,editSvc:true,editSvcDesc:true,editCont:true,fillPrice:false,viewCost:false,viewInvoice:false,manageUsers:false,managePartners:false,manageFinance:false,export:false,svcCost:false,deleteSvc:true}},
   viewer:{label:'Viewer',cls:'role-view',perms:{addLot:false,editLot:false,deleteLot:false,editSvc:false,fillPrice:false,viewCost:false,viewInvoice:false,manageUsers:false,managePartners:false,manageFinance:false,export:false,svcCost:false,deleteSvc:true}},
+  // A 3.35 — Sale (Phòng kinh doanh): xem MỌI lô, nhưng chỉ thao tác (sửa/dịch vụ/giá/costing/invoice) trên lô của khách mình phụ trách
+  // (PIC › Sale trong CRM). Quyền theo từng lô được áp trong can(perm,lot) + lớp chặn ghi _saleWriteBlock. CRM chỉ xem (không vào Finance).
+  sale:{label:'Sale',cls:'role-sale',perms:{addLot:true,editLot:true,deleteLot:false,editSvc:true,editSvcDesc:true,editCont:true,fillPrice:true,viewCost:true,viewInvoice:true,manageUsers:false,managePartners:false,manageFinance:false,export:true,svcCost:true,deleteSvc:true}},
 };
+// A 3.35 — nhóm quyền "Truy cập module" (Admin tick từng module cho từng vai trò trong bảng phân quyền).
+// Mặc định giữ ĐÚNG hành vi cũ: mọi vai trò vào được các module này, riêng CRM theo quyền managePartners (cũ) — Sale được thêm viewCrm.
+const MODULE_PERMS=[
+  {k:'viewBooking',l:'Booking List',tab:'booking',sb:'sb-booking'},
+  {k:'viewNotes',l:'COCO NOTES',tab:'notes',sb:'sb-notes'},
+  {k:'viewCrm',l:'CRM (xem danh bạ đối tác)',tab:'doi-tac',sb:'sb-doi-tac'},
+  {k:'viewVessel',l:'Vessel tool',tab:'vessel',sb:'sb-vessel'},
+  {k:'viewSaleSupport',l:'Sale Support (Ocean · Quote · Job Report)',tab:'salesupport',sb:'sb-salesupport'},
+  {k:'viewServiceReport',l:'Service Report',tab:'service-report',sb:'sb-service-report'},
+  {k:'viewDocMaker',l:'Document Maker',tab:'docs',sb:'sb-docs'}
+];
+Object.keys(ROLES).forEach(function(rk){
+  const pp=ROLES[rk].perms;
+  MODULE_PERMS.forEach(function(m){ if(pp[m.k]===undefined)pp[m.k]=(m.k==='viewCrm')?!!pp.managePartners:true; });
+});
+ROLES.sale.perms.viewCrm=true;
 // Ports grouped by country for cascading selection
 const PORTS_BY_COUNTRY={
   'Vietnam':['Cat Lai, HCMC','Cai Mep, BR-VT','TCHP, HCMC','SP-ITC, HCMC','VICT, HCMC','Da Nang','Hai Phong','Quy Nhon','Nha Trang','Can Tho','Vung Tau'],
@@ -2454,7 +2473,13 @@ let cache = { xuat: [], nhap: [], partners: {}, users: [], vessels: [], cashTx: 
 // Firestore listeners (unsubscribe functions)
 let listeners = [];
 
-function can(perm){ return ROLES[currentProfile?.role||'viewer'].perms[perm]||false; }
+function can(perm,a,b){
+  const role=(currentProfile&&currentProfile.role)||'viewer';
+  const v=((ROLES[role]||ROLES.viewer).perms[perm])||false;
+  // A 3.35 — Sale: quyền thao tác chỉ áp cho lô của khách mình phụ trách (có ngữ cảnh lô: truyền lô/ id+tt, hoặc lô đang mở ở panel chi tiết)
+  if(v&&role==='sale'&&_SALE_LOT_PERMS[perm]){ const lot=_saleLotCtx(a,b); if(lot&&!_saleOwnsLot(lot))return false; }
+  return v;
+}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    A 2.23 — PIC (Person In Charge): Sale / Doc / Accountant / Cus / OPS
@@ -2605,8 +2630,11 @@ function _picFormHtml(p,prefix){
   const fields=PIC_POS.map(function(x){
     const tok=(p&&p.shortname)?pic[x.k]:PIC_DEFAULT[x.k];
     const cur=_picResolveUser(tok);
+    // A 3.35: mỗi vị trí PIC chỉ liệt kê tài khoản đúng vai trò (Sale · Doc · Cus · Accountant · Operator) — không có Admin
     let opts='<option value="">— Không gán —</option>';
-    users.forEach(function(u){ opts+='<option value="'+_bkE(u.email)+'"'+(cur&&cur.email===u.email?' selected':'')+'>'+_bkE(_picUserLabel(u))+' · '+_bkE((ROLES[u.role]||{}).label||u.role||'')+'</option>'; });
+    users.filter(function(u){return u.role===PIC_ROLE[x.k];}).forEach(function(u){ opts+='<option value="'+_bkE(u.email)+'"'+(cur&&cur.email===u.email?' selected':'')+'>'+_bkE(_picUserLabel(u))+' · '+_bkE((ROLES[u.role]||{}).label||u.role||'')+'</option>'; });
+    // Giá trị đang gán nhưng khác vai trò (VD gán từ trước cho Admin): giữ nguyên để không mất dữ liệu, gắn nhãn để Admin chọn lại
+    if(cur&&cur.role!==PIC_ROLE[x.k])opts+='<option value="'+_bkE(cur.email)+'" selected>'+_bkE(_picUserLabel(cur))+' · '+_bkE((ROLES[cur.role]||{}).label||cur.role||'')+' (khác vai trò — nên chọn lại)</option>';
     if(tok&&!cur)opts+='<option value="'+_bkE(tok)+'" selected>'+_bkE(tok)+' (chưa khớp tài khoản)</option>';
     return '<div class="fi"><label class="lbl">'+x.l+'</label><select id="'+prefix+'_pic_'+x.k+'"'+dis+'>'+opts+'</select></div>';
   }).join('');
@@ -2624,10 +2652,99 @@ function _lotPicRefresh(){
   const pic=_picPartnerPic(key);
   card.innerHTML='<div class="lot-section-hdr" style="color:#103A6F"><i class="ti ti-user-check"></i>PIC — Nhân viên phụ trách lô</div>'
     +'<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">'+PIC_POS.map(function(x){return _picChipHtml(x.l,pic[x.k]);}).join('')+'</div>'
-    +'<div style="font-size:11px;color:var(--text-secondary);margin-top:8px">'+(key?'Theo PIC của shipper <b>'+_bkE(key)+'</b> trong CRM. ':'Chọn Shipper để thấy PIC. ')+'Chỉ Admin được đổi PIC (CRM → Shipper → PIC).</div>';
+    +'<div style="font-size:11px;color:var(--text-secondary);margin-top:8px">'+(key?'Theo PIC của shipper <b>'+_bkE(key)+'</b> trong CRM. ':'Chọn Shipper để thấy PIC. ')+'Chỉ Admin được đổi PIC (CRM → Shipper → PIC).</div>'
+    +((_isSale()&&key&&!_saleOwnsShipperKey(key))?'<div style="font-size:11.5px;color:#B91C1C;font-weight:600;margin-top:6px"><i class="ti ti-alert-triangle"></i> Khách này không thuộc phụ trách của bạn — bạn không thể lưu lô này.</div>':'');
 }
 window._lotPicRefresh=_lotPicRefresh;
 Object.assign(window,{_picSetView,_picToggleHtml,_picFormHtml,_picReadForm,_picLotOk,_picShipperOk,_picIsMine,_picLotPic,_picPartnerPic,_picResolveUser});
+/* ═══════════════════════════════════════════════════════════════════════════
+   A 3.35 — VAI TRÒ SALE (Phòng kinh doanh)
+   • "Khách của Sale" = shipper/NCC mà CRM › PIC › Sale đang gán cho chính tài khoản đó.
+   • Sale XEM mọi lô; chỉ THAO TÁC (sửa lô/dịch vụ/cont/giá/costing/invoice) trên lô khách mình → can(perm,lot) + chặn ghi tập trung.
+   • Chặn ghi ở lớp Firestore client (DocumentReference/WriteBatch/Transaction/CollectionReference.add) để KHÔNG sót đường ghi nào,
+     kể cả chức năng thêm sau này. (Rules phía server chỉ phân quyền theo vai trò — không lọc theo khách hàng được.)
+═══════════════════════════════════════════════════════════════════════════ */
+const _SALE_LOT_PERMS={editLot:1,deleteLot:1,editSvc:1,editSvcDesc:1,editCont:1,fillPrice:1,viewCost:1,viewInvoice:1,svcCost:1,deleteSvc:1};
+const PIC_ROLE={sale:'sale',doc:'doc',acc:'accountant',cus:'cus',ops:'operator'}; // vị trí PIC → vai trò tài khoản được chọn (không liệt kê admin)
+function _isSale(){ return !!(currentProfile&&currentProfile.role==='sale'); }
+function _saleOwnsShipperKey(key){
+  const t=_picNorm(_picPartnerPic(key||'').sale); return !!t&&_picMeKeys().has(t);
+}
+function _saleOwnsLot(l){ return !!l&&_saleOwnsShipperKey(l.shipper||l.supplier||''); }
+function _saleLotCtx(a,b){
+  if(a&&typeof a==='object')return a;
+  if(a===undefined&&window._saleCtxLot)return window._saleCtxLot;   // đang dựng panel chi tiết của lô này
+  if(typeof a==='string'&&b)return (cache[b]||[]).find(function(x){return x._id===a;})||null;
+  let open=false;
+  try{ const dp=document.getElementById('detailPanel'); open=!!(dp&&dp.classList.contains('open'))||document.body.classList.contains('xuat-lotmode'); }catch(e){}
+  if(open&&detailId&&detailTt)return (cache[detailTt]||[]).find(function(x){return x._id===detailId;})||null;
+  return null;
+}
+// Danh sách lô cho các báo cáo có giá/chi phí: Sale chỉ thấy lô của khách mình
+function _saleScope(list){ return _isSale()?(list||[]).filter(_saleOwnsLot):list; }
+function _saleScopeShippers(keys){ return _isSale()?(keys||[]).filter(_saleOwnsShipperKey):keys; }
+// Lý do chặn ghi ('' = cho phép). path: 'lots_xuat/<id>' hoặc 'ten_collection' (thêm mới)
+function _saleWriteBlock(path,data,op){
+  if(!_isSale())return '';
+  const parts=String(path||'').split('/'), col=parts[0], id=parts[1]||'';
+  const d=(data&&typeof data==='object')?data:null;
+  if(col==='lots_xuat'||col==='lots_nhap'){
+    const tt=col==='lots_xuat'?'xuat':'nhap';
+    const cur=id?(cache[tt]||[]).find(function(x){return x._id===id;}):null;
+    if(cur)return _saleOwnsLot(cur)?'':'Bạn chỉ được thao tác lô hàng thuộc khách hàng mình phụ trách (Sale).';
+    if(op==='delete')return 'Bạn chỉ được thao tác lô hàng thuộc khách hàng mình phụ trách (Sale).';
+    const sh=d&&(d.shipper||d.supplier);
+    return (sh&&_saleOwnsShipperKey(sh))?'':'Bạn chỉ được tạo/sửa lô hàng của khách hàng mình phụ trách (Sale).';
+  }
+  if(col==='booking_requests'){
+    const cur=id?(cache.bkreq||[]).find(function(x){return x._id===id;}):null;
+    const sh=cur?cur.shipper:(d&&d.shipper);
+    return (sh&&_saleOwnsShipperKey(sh))?'':'Bạn chỉ được thao tác booking request của khách hàng mình phụ trách (Sale).';
+  }
+  if(col==='partners')return 'Vai trò Sale chỉ được xem CRM — liên hệ Admin để thêm/sửa đối tác.';
+  return '';
+}
+window._saleWriteBlock=_saleWriteBlock;
+function _saleInstallWriteGuard(FS){
+  if(!FS||FS.__saleGuard)return false; FS.__saleGuard=true;
+  const fail=function(msg){ const e=new Error(msg); e.code='permission-denied'; return e; };
+  const pathOf=function(ref){ try{ return ref&&ref.path||''; }catch(e){ return ''; } };
+  const wrapRef=function(proto,name,dataIdx){
+    if(!proto||typeof proto[name]!=='function')return;
+    const orig=proto[name];
+    proto[name]=function(){
+      const msg=_saleWriteBlock(pathOf(this),arguments[dataIdx],name==='delete'?'delete':name);
+      if(msg)return Promise.reject(fail(msg));
+      return orig.apply(this,arguments);
+    };
+  };
+  wrapRef(FS.DocumentReference&&FS.DocumentReference.prototype,'set',0);
+  wrapRef(FS.DocumentReference&&FS.DocumentReference.prototype,'update',0);
+  wrapRef(FS.DocumentReference&&FS.DocumentReference.prototype,'delete',0);
+  const wrapBatch=function(proto){
+    if(!proto)return;
+    ['set','update','delete'].forEach(function(name){
+      if(typeof proto[name]!=='function')return; const orig=proto[name];
+      proto[name]=function(ref,data){ const msg=_saleWriteBlock(pathOf(ref),data,name); if(msg)throw fail(msg); return orig.apply(this,arguments); };
+    });
+  };
+  wrapBatch(FS.WriteBatch&&FS.WriteBatch.prototype);
+  wrapBatch(FS.Transaction&&FS.Transaction.prototype);
+  const cp=FS.CollectionReference&&FS.CollectionReference.prototype;
+  if(cp&&typeof cp.add==='function'){ const oa=cp.add; cp.add=function(data){ const msg=_saleWriteBlock(this.path||this.id||'',data,'add'); if(msg)return Promise.reject(fail(msg)); return oa.apply(this,arguments); }; }
+  return true;
+}
+window._saleInstallWriteGuard=_saleInstallWriteGuard;
+try{ _saleInstallWriteGuard(firebase.firestore); }catch(e){ console.warn('saleGuard',e); }
+// Banner "chỉ xem" khi Sale mở lô không thuộc khách mình
+function _saleLotBannerHtml(r){
+  if(!_isSale()||!r||_saleOwnsLot(r))return '';
+  const pic=_picLotPic(r), nm=_picShortName(pic.sale);
+  return '<div class="sale-ro-banner" style="display:flex"><i class="ti ti-eye"></i><span>Lô của khách do '+(nm?('<b>'+_bkE(nm)+'</b>'):'nhân viên khác')+' phụ trách — bạn chỉ được xem (không sửa, không xem giá/chi phí).</span></div>';
+}
+(function(){ const _o=renderDetailPanel; renderDetailPanel=function(r,tt){ window._saleCtxLot=r; try{ return _o.apply(this,arguments); } finally{ window._saleCtxLot=null; } }; })();
+window._saleLotBannerHtml=_saleLotBannerHtml; window._saleScope=_saleScope; window._isSale=_isSale; window._saleOwnsShipperKey=_saleOwnsShipperKey;
+
 
 function isLotLocked(id, tt){
   if(!id||!tt) return false;
@@ -3457,7 +3574,7 @@ function startListeners(){
     const uPerm=db.collection('_config').doc('permissions').onSnapshot(function(snap){
       if(snap.exists){
         const saved=snap.data().roles||{};
-        ['operator','accountant','doc','cus','viewer'].forEach(function(role){
+        ['operator','sale','accountant','doc','cus','viewer'].forEach(function(role){
           if(saved[role]) Object.assign(ROLES[role].perms, saved[role]);
         });
         if(currentTab==='users') renderUsers();
@@ -3826,6 +3943,15 @@ function updateSidebar(){
   if(cocoBtn)cocoBtn.style.display=can('manageUsers')?'':'none';
   const ctrBtn=g('sb-contract');
   if(ctrBtn)ctrBtn.style.display=can('manageUsers')?'':'none';
+  // A 3.35: ẩn nút module mà vai trò không có quyền (không ghi đè cấu hình ẩn nút của Admin)
+  MODULE_PERMS.forEach(function(m){
+    const el=g(m.sb); if(!el)return;
+    const ok=can(m.k)||(m.k==='viewCrm'&&can('managePartners'));
+    if(!ok){ el.style.display='none'; el.setAttribute('data-perm-hidden','1'); }
+    else if(el.getAttribute('data-perm-hidden')){ el.removeAttribute('data-perm-hidden'); el.style.display=(m.sb==='sb-docs')?'none':''; }
+  });
+  { const fb=g('sb-thu-chi'); if(fb){ if(!can('manageFinance')){ fb.style.display='none'; fb.setAttribute('data-perm-hidden','1'); } else if(fb.getAttribute('data-perm-hidden')){ fb.removeAttribute('data-perm-hidden'); fb.style.display=''; } } }
+  document.body.classList.toggle('role-sale',(u.role||'')==='sale');
 }
 
 /* ─────────────────────────────────────────────
@@ -3899,6 +4025,10 @@ document.addEventListener('keydown',function(e){
 });
 
 function goTab(t){
+  // A 3.35: kiểm tra quyền truy cập module (nhóm "Truy cập module" trong bảng phân quyền)
+  const _modPerm={booking:'viewBooking',notes:'viewNotes','doi-tac':'viewCrm',marketdata:'viewCrm',vessel:'viewVessel',salesupport:'viewSaleSupport',ocean:'viewSaleSupport',quote:'viewSaleSupport','job-report':'viewSaleSupport','service-report':'viewServiceReport',docs:'viewDocMaker'};
+  if(currentProfile&&_modPerm[t]&&!(can(_modPerm[t])||(t==='doi-tac'&&can('managePartners')))){ toast('Bạn không có quyền truy cập module này','error'); return; }
+  if(currentProfile&&(t==='cocoquote'||t==='contract')&&!can('manageUsers')){ toast('Chỉ Admin được truy cập mục này','error'); return; }
   // 3 report cũ đã gộp vào 1 module — redirect để Home hexagon tile / liên kết cũ vẫn hoạt động,
   // chỉ chuyển hướng điều hướng, KHÔNG đụng logic bên trong từng report.
   const _legacyReportRedirect={'trucking-report':'trucking','scy-report':'scy','co-report':'co'};
@@ -7495,7 +7625,7 @@ bodyHtml=(_fxIsNewLot(r)?_fxInvBoxHtml(r):('<div style="display:flex;align-items
     </div>
   </div>
   <div class="dtabs">${tabsHtml}</div>
-  <div class="detail-body">${bodyHtml}</div>`;
+  <div class="detail-body">${_saleLotBannerHtml(r)}${bodyHtml}</div>`;
 
   if(detailTab==='svc') setTimeout(_svcGroupAttach,0);   // A 3.33: chia nhóm dịch vụ
   // After render, update fp total if on price tab
@@ -10170,6 +10300,7 @@ const LOT_SECTIONS=[
 window.LOT_SECTIONS=LOT_SECTIONS;
 
 function openLot(id, tt){
+  if(_isSale()&&id){ const _l=(cache[tt]||[]).find(function(x){return x._id===id;}); if(_l&&!_saleOwnsLot(_l)){ toast('Lô này thuộc khách do nhân viên Sale khác phụ trách — bạn chỉ được xem','error'); return; } }
   lotIdx=id; currentTab=tt;
   // SỬA LỖI: nếu window._cargoNames CHƯA kịp tải xong (loadCargoNames() chạy nền lúc khởi động app,
   // có thể chưa xong nếu người dùng bấm "Thêm lô hàng" quá nhanh sau khi app vừa mở) — chủ động tải
@@ -11742,6 +11873,11 @@ async function saveLot(){
   if(!rec.bookingParty||!rec.bookingParty.trim()){
     rec.bookingParty=rec.shipper||rec.supplier||'';
   }
+  // A 3.35: Sale chỉ được tạo/sửa lô của khách hàng mình phụ trách
+  if(_isSale()){
+    const _shK=rec.shipper||rec.supplier||'';
+    if(!_shK||!_saleOwnsShipperKey(_shK)){toast('Bạn chỉ được tạo/sửa lô hàng của khách hàng mình phụ trách (Sale).','error');return;}
+  }
   // Save multi-booking data
   const bookings=readBookingsFromForm();
   if(bookings.length){
@@ -11865,7 +12001,7 @@ async function delLot(id, tt){
    MODULE: CHỌN DỊCH VỤ (select + mô tả only)
 ───────────────────────────────────────────── */
 function openSvc(id, tt){
-  if(!can('editSvc'))return;
+  if(!can('editSvc',id,tt))return;
   svcIdx=id; currentTab=tt;
   const r=cache[tt].find(x=>x._id===id)||{};
   window._svcPriceLocked=!!r.priceLocked;
@@ -11879,7 +12015,7 @@ function openSvc(id, tt){
 
 /* MODULE: FILL GIÁ */
 function openFillPrice(id, tt){
-  if(!can('fillPrice')){ toast('Không có quyền fill giá','error'); return; }
+  if(!can('fillPrice',id,tt)){ toast('Không có quyền fill giá','error'); return; }
   svcIdx=id; currentTab=tt;
   const r=cache[tt].find(x=>x._id===id)||{};
   const svcs=r.svcs||{};
@@ -11955,7 +12091,7 @@ async function saveFillPrice(){
 
 /* MODULE: INVOICE / DEBIT NOTE */
 function openInvoice(id, tt, tempR){
-  if(!can('viewInvoice')){ toast('Không có quyền xem Invoice','error'); return; }
+  if(!can('viewInvoice',id,tt)){ toast('Không có quyền xem Invoice','error'); return; }
   // A 2.43: lô ETD từ 11/11/2026 chưa có tỷ giá (Bảng tỷ giá) → KHÔNG cho ra Debit Note
   if(!_fxGuardDn((cache[tt]||[]).find(x=>x._id===id)||{}))return;
   svcIdx=id; currentTab=tt;
@@ -25680,9 +25816,9 @@ window._tcExportBaoCao=_tcExportBaoCao;
 
 function renderPartners(){
   const pg=g('page-doi-tac');
-  if(!can('managePartners')){pg.innerHTML=`<div class="access-denied"><i class="ti ti-lock"></i><div>Không có quyền truy cập</div></div>`;return;}
+  if(!(can('managePartners')||can('viewCrm'))){pg.innerHTML=`<div class="access-denied"><i class="ti ti-lock"></i><div>Không có quyền truy cập</div></div>`;return;}
   window._crmDetailFullPage=false;
-  const allP=Object.values(cache.partners);
+  const allP=_crmVisiblePartners();
   const total=allP.length;
   // KPI đếm theo từng loại đối tác — tính trực tiếp từ cache.partners, không đụng dữ liệu.
   const cntByType={};
@@ -25724,12 +25860,22 @@ function renderPartners(){
 }
 
 function switchCrmType(t){ crmType=t; renderPartners(); }
+// A 3.35: Sale chỉ thấy shipper/NCC thuộc khách mình phụ trách; các loại đối tác khác (hãng tàu, FWD, kho...) vẫn xem được
+function _crmVisiblePartners(){
+  const all=Object.values(cache.partners||{});
+  if(!_isSale())return all;
+  return all.filter(function(p){
+    const isCust=(typeof _partnerHasType==='function')&&(_partnerHasType(p,'shipper')||_partnerHasType(p,'supplier')||_partnerHasType(p,'customer'));
+    return !isCust||_saleOwnsShipperKey(p.shortname||p.name||'');
+  });
+}
+window._crmVisiblePartners=_crmVisiblePartners;
 window.switchCrmType=switchCrmType;
 
 function renderCrmList(){
   const tableEl=g('crmListTable'); if(!tableEl)return;
   const q=(g('crmSearch')?.value||'').toLowerCase();
-  const list=Object.values(cache.partners).filter(function(p){return p.type===crmType;})
+  const list=_crmVisiblePartners().filter(function(p){return p.type===crmType;})
     .filter(function(p){return !q||(p.shortname||'').toLowerCase().includes(q)||(p.fullname||'').toLowerCase().includes(q)||(p.email||'').toLowerCase().includes(q)||(p.phone||'').toLowerCase().includes(q);})
     .sort(function(a,b){return (a.shortname||'').localeCompare(b.shortname||'');});
 
@@ -25797,6 +25943,7 @@ function _gotoPartnerFromList(name){
 window._gotoPartnerFromList=_gotoPartnerFromList;
 
 function openPartnerView(name){
+  if(_isSale()){ const _pp=(cache.partners||{})[name]; if(_pp&&!_crmVisiblePartners().includes(_pp)){ toast('Khách hàng này do nhân viên Sale khác phụ trách','error'); return; } }
   if(!cache.partners[name]){toast('Chưa có thông tin: '+name,'error');return;}
   crmDetailKey=name; crmDetailTab='general';
   window._crmDetailFullPage=true;
@@ -28434,6 +28581,13 @@ function renderUsers(){
     managePartners:'Quản lý đối tác (CRM)',
     manageFinance:'Quản lý thu chi (Finance)',
     export:'Xuất Excel',
+    viewBooking:'Booking List',
+    viewNotes:'COCO NOTES',
+    viewCrm:'CRM — xem danh bạ đối tác (Sale: chỉ khách mình)',
+    viewVessel:'Vessel tool',
+    viewSaleSupport:'Sale Support (Ocean · Quote · Job Report)',
+    viewServiceReport:'Service Report',
+    viewDocMaker:'Document Maker',
   };
   // Nhóm các quyền hiện có theo module tương ứng trong app — chỉ tổ chức lại cách hiển thị,
   // KHÔNG đổi danh sách quyền/hành vi hệ thống (v4.69).
@@ -28442,9 +28596,10 @@ function renderUsers(){
     {title:'Tab Service — Dịch vụ & Chi phí', icon:'ti-clipboard-list', keys:['editSvc','svcCost','deleteSvc']},
     {title:'Fill giá / Costing / Invoice', icon:'ti-currency-dollar', keys:['fillPrice','viewCost','viewInvoice']},
     {title:'Hệ thống & Quản trị', icon:'ti-shield-lock', keys:['manageUsers','managePartners','manageFinance','export']},
+    {title:'Truy cập module (xem/mở)', icon:'ti-layout-grid', keys:['viewBooking','viewNotes','viewCrm','viewVessel','viewSaleSupport','viewServiceReport','viewDocMaker']},
   ];
-  const ROLE_KEYS=['operator','accountant','doc','cus','viewer']; // admin is always full - not editable
-  const ROLE_LIST=['admin','operator','accountant','doc','cus','viewer'];
+  const ROLE_KEYS=['operator','sale','accountant','doc','cus','viewer']; // admin is always full - not editable
+  const ROLE_LIST=['admin','operator','sale','accountant','doc','cus','viewer'];
 
   // ── User list ──
   const userRows=cache.users.map(function(u,i){
@@ -28619,7 +28774,7 @@ function togglePermEdit(role, perm){
 async function savePermissions(){
   // Save the custom permissions to Firestore so all users get updated roles
   const permsSnapshot={};
-  ['operator','accountant','doc','cus','viewer'].forEach(function(role){
+  ['operator','sale','accountant','doc','cus','viewer'].forEach(function(role){
     permsSnapshot[role]=Object.assign({},ROLES[role].perms);
   });
   setLoading(true,'Đang lưu phân quyền...');
@@ -28836,7 +28991,7 @@ function openUserEdit(idx){
       </div>
     </div>
     <div class="fi"><label class="lbl">Avatar (2 ký tự — dự phòng khi chưa có ảnh)</label><input type="text" id="uf_av" value="${u.avatar||''}" maxlength="2"/></div>
-    <div class="fi"><label class="lbl">Vai trò</label><select id="uf_role"><option value="admin"${(u.role||'viewer')==='admin'?' selected':''}>Admin</option><option value="operator"${u.role==='operator'?' selected':''}>Operator</option><option value="accountant"${u.role==='accountant'?' selected':''}>Accountant</option><option value="doc"${u.role==='doc'?' selected':''}>Doc</option><option value="cus"${u.role==='cus'?' selected':''}>Cus</option><option value="viewer"${(u.role||'viewer')==='viewer'?' selected':''}>Viewer</option></select></div>
+    <div class="fi"><label class="lbl">Vai trò</label><select id="uf_role"><option value="admin"${(u.role||'viewer')==='admin'?' selected':''}>Admin</option><option value="operator"${u.role==='operator'?' selected':''}>Operator</option><option value="sale"${u.role==='sale'?' selected':''}>Sale</option><option value="accountant"${u.role==='accountant'?' selected':''}>Accountant</option><option value="doc"${u.role==='doc'?' selected':''}>Doc</option><option value="cus"${u.role==='cus'?' selected':''}>Cus</option><option value="viewer"${(u.role||'viewer')==='viewer'?' selected':''}>Viewer</option></select></div>
     ${idx===null?`<div class="fi"><label class="lbl">Mật khẩu ban đầu</label><input type="password" id="uf_pass" placeholder="Tối thiểu 6 ký tự"/></div>`:''}
     <div class="fi full">
       <label class="lbl">Chữ ký email</label>
@@ -30908,6 +31063,11 @@ body.xuat-tabmode:not(.xuat-lotmode) .ws-side{max-height:calc(100vh - 130px);ove
 .role-doc{background:#E1F5EE;color:#085041;font-size:10px;padding:2px 7px;border-radius:20px;font-weight:500}
 .role-acc{background:#EEEDFE;color:#3C3489;font-size:10px;padding:2px 7px;border-radius:20px;font-weight:500}
 .role-cus{background:#FBEAF0;color:#72243E;font-size:10px;padding:2px 7px;border-radius:20px;font-weight:500}
+.role-sale{background:#FFF1E0;color:#9A3412;font-size:10px;padding:2px 7px;border-radius:20px;font-weight:500}
+/* A 3.35 — Sale: CRM chỉ xem (ẩn nút thêm/sửa/xóa; ghi dữ liệu còn bị chặn thêm ở lớp ghi) */
+body.role-sale #page-doi-tac [onclick*="openPartnerModal"],body.role-sale #page-doi-tac [onclick*="delPartner"],body.role-sale #page-doi-tac [onclick*="saveCrm"],body.role-sale #page-doi-tac [onclick*="CrmContact"],body.role-sale #page-doi-tac [onclick*="_crmSaveNote"],body.role-sale #page-doi-tac [onclick*="_crmUpload"],body.role-sale #page-doi-tac [onclick*="_crmDeleteFile"],body.role-sale #page-doi-tac [onclick*="CrmStamp"],body.role-sale #page-doi-tac [onclick*="clearCrmStamp"]{display:none!important}
+body.role-sale .sale-ro-banner{display:flex}
+.sale-ro-banner{display:none;align-items:center;gap:8px;margin:0 0 .8rem;padding:8px 12px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45);color:#92400E;font-size:12px;font-weight:600}
 .rac.blu:hover{color:var(--blue);background:var(--blue-bg)}
 .rac{display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;cursor:pointer;color:var(--text-secondary);font-size:15px;padding:4px;border-radius:6px;transition:all .15s}
 .rac:hover{background:var(--bg-secondary)}.rac:disabled{opacity:.3;cursor:not-allowed}
@@ -32205,8 +32365,8 @@ function _jobReportCompareData(){
   let _lr=roe; // A 2.43: tỷ giá theo từng lô (lô ETD từ 11/11/2026 dùng Bảng tỷ giá; lô cũ giữ nguyên 26390)
   function cvVND(amt,cur){return cur==='VND'?amt:Math.round((amt||0)*_lr);}
   let lots=[];
-  if(loai==='all'||loai==='xuat')lots=lots.concat((cache.xuat||[]).map(function(r){return Object.assign({},r,{_tt:'xuat'});}));
-  if(loai==='all'||loai==='nhap')lots=lots.concat((cache.nhap||[]).map(function(r){return Object.assign({},r,{_tt:'nhap'});}));
+  if(loai==='all'||loai==='xuat')lots=lots.concat(_saleScope(cache.xuat||[]).map(function(r){return Object.assign({},r,{_tt:'xuat'});}));
+  if(loai==='all'||loai==='nhap')lots=lots.concat(_saleScope(cache.nhap||[]).map(function(r){return Object.assign({},r,{_tt:'nhap'});}));
   lots=lots.filter(function(r){
     if(from&&(r.etd||'')<from)return false;
     if(to&&(r.etd||'')>to)return false;
@@ -32528,8 +32688,8 @@ function _jobReportData(o){
   const from=o?(o.from||''):(g('jr_from')?.value||'');
   const to=o?(o.to||''):(g('jr_to')?.value||'');
   let lots=[];
-  if(loai==='all'||loai==='xuat')lots=lots.concat((cache.xuat||[]).map(function(r){return Object.assign({},r,{_tt:'xuat'});}));
-  if(loai==='all'||loai==='nhap')lots=lots.concat((cache.nhap||[]).map(function(r){return Object.assign({},r,{_tt:'nhap'});}));
+  if(loai==='all'||loai==='xuat')lots=lots.concat(_saleScope(cache.xuat||[]).map(function(r){return Object.assign({},r,{_tt:'xuat'});}));
+  if(loai==='all'||loai==='nhap')lots=lots.concat(_saleScope(cache.nhap||[]).map(function(r){return Object.assign({},r,{_tt:'nhap'});}));
   lots=lots.filter(function(r){
     const sh=r.shipper||r.supplier||'';
     if(shipper&&sh!==shipper)return false;
@@ -37478,8 +37638,8 @@ async function backupExcelByDate(){
 
   // Gom lô theo loại + lọc theo ETD
   let lots=[];
-  if(loai==='all'||loai==='xuat')lots=lots.concat((cache.xuat||[]).map(function(r){return Object.assign({},r,{_tt:'xuat'});}));
-  if(loai==='all'||loai==='nhap')lots=lots.concat((cache.nhap||[]).map(function(r){return Object.assign({},r,{_tt:'nhap'});}));
+  if(loai==='all'||loai==='xuat')lots=lots.concat(_saleScope(cache.xuat||[]).map(function(r){return Object.assign({},r,{_tt:'xuat'});}));
+  if(loai==='all'||loai==='nhap')lots=lots.concat(_saleScope(cache.nhap||[]).map(function(r){return Object.assign({},r,{_tt:'nhap'});}));
   lots=lots.filter(function(r){
     if(from&&(r.etd||'')<from)return false;
     if(to&&(r.etd||'')>to)return false;
@@ -38255,7 +38415,7 @@ async function toggleLotLock(id, tt){
 
 
 async function quickSetStatus(id, tt, status){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   setLoading(true,'Đang cập nhật...');
   try{
     await fsSet(colName(tt),id,{status,updatedAt:Date.now()});
@@ -38285,7 +38445,7 @@ window._vstOn=_vstOn;
 
 // ── Xác nhận VST (Vào sổ tàu) ──
 async function toggleVstEnabled(id, tt, checked){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   try{
     const payload={vstEnabled:checked,updatedAt:Date.now()};
     if(!checked)payload.vstConfirmed=false; // tắt theo dõi thì reset luôn trạng thái xác nhận
@@ -38362,7 +38522,7 @@ function openThongQuanPopup(id, tt){
 window.openThongQuanPopup=openThongQuanPopup;
 
 async function _saveThongQuan(id, tt, checked){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   setLoading(true,'Đang lưu...');
   try{
     await fsSet(colName(tt),id,{thongQuan:!!checked,updatedAt:Date.now()});
@@ -38394,7 +38554,7 @@ async function _vstPopupToggleEnabled(chk){
 window._vstPopupToggleEnabled=_vstPopupToggleEnabled;
 
 async function saveVstConfirm(id, tt){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   const checked=g('vstConfirmChk')?.checked||false;
   try{
     await fsSet(colName(tt),id,{vstConfirmed:checked,updatedAt:Date.now()});
@@ -38456,7 +38616,7 @@ function _docTrackDonePatch(r, svcs, keys, enabled){
 }
 
 async function toggleDocTrackEnabled(id, tt, checked){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   try{
     const r=cache[tt].find(x=>x._id===id)||{};
     // SỬA THEO YÊU CẦU: bắt buộc phải có ÍT NHẤT 1 dịch vụ đã ADD (bật "on") ở tab Dịch vụ của lô
@@ -38544,7 +38704,7 @@ window._docTrackPopupToggleEnabled=_docTrackPopupToggleEnabled;
 
 // Tick/bỏ tick 1 chứng từ đã gửi — ghi thẳng vào r.svcs[key].finish (đồng bộ với tab Dịch vụ)
 async function toggleDocSent(id, tt, key, checked){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   try{
     const r=cache[tt].find(x=>x._id===id)||{};
     const svcs=Object.assign({},r.svcs||{});
@@ -38574,7 +38734,7 @@ window.toggleDocSent=toggleDocSent;
 
 // Xóa 1 chứng từ khỏi danh sách theo dõi (không xóa dịch vụ/chi phí đã phát sinh ở tab Dịch vụ, chỉ thôi theo dõi)
 async function removeDocTrackItem(id, tt, key){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   try{
     const r=cache[tt].find(x=>x._id===id)||{};
     const newKeys=(r.docTrackKeys||[]).filter(function(k){return k!==key;});
@@ -38646,7 +38806,7 @@ function openDocTrackAddPicker(id, tt){
 window.openDocTrackAddPicker=openDocTrackAddPicker;
 
 async function doAddDocTrackKey(id, tt, key){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   try{
     let realKey=key;
     if(key==='__new__'){
@@ -38718,7 +38878,7 @@ function _changeTypeChoose(lbl){
 window._changeTypeChoose=_changeTypeChoose;
 
 async function saveChangeTypeShipment(id,tt){
-  if(!can('editLot')){toast('Không có quyền','error');return;}
+  if(!can('editLot',id,tt)){toast('Không có quyền','error');return;}
   const r=cache[tt].find(function(x){return x._id===id;}); if(!r)return;
   const newType=window._changeTypeChoice||r.loaiHang;
   if(newType===r.loaiHang){toast('Chưa chọn type khác với hiện tại');return;}
@@ -42927,7 +43087,7 @@ window._svcReportSwitchTab=_svcReportSwitchTab;
 
 function renderTruckingReport(){
   const pg=g('page-trucking-report'); if(!pg)return;
-  const allLots=[...(cache.xuat||[]),...(cache.nhap||[])];
+  const allLots=_saleScope([...(cache.xuat||[]),...(cache.nhap||[])]);
   // Thu thập tất cả rows trucking từ mọi lô
   let rows=[];
   allLots.forEach(function(r){
@@ -43043,7 +43203,7 @@ async function truckingReportExportExcel(){
   const ExcelJS=window.ExcelJS;
   if(!ExcelJS){toast('Đang tải thư viện Excel, thử lại sau','error');return;}
   const fs=window._truckRptFilter||{};
-  const allLots=[...(cache.xuat||[]),...(cache.nhap||[])];
+  const allLots=_saleScope([...(cache.xuat||[]),...(cache.nhap||[])]);
   let rows=[];
   allLots.forEach(function(r){
     (r.truckings||[]).forEach(function(trk,idx){
@@ -43098,7 +43258,7 @@ window.truckingReportExportExcel=truckingReportExportExcel;
 
 function truckingReportExportPDF(){
   const fs=window._truckRptFilter||{};
-  const allLots=[...(cache.xuat||[]),...(cache.nhap||[])];
+  const allLots=_saleScope([...(cache.xuat||[]),...(cache.nhap||[])]);
   let rows=[];
   allLots.forEach(function(r){
     (r.truckings||[]).forEach(function(trk){
@@ -43274,7 +43434,7 @@ function _svcRptExportPDF(title,headers,rows,subtitle){
 
 function renderCOReport(){
   const pg=g('page-co-report'); if(!pg)return;
-  const allLots=[...(cache.xuat||[])]; // C/O là dịch vụ xuất khẩu
+  const allLots=_saleScope([...(cache.xuat||[])]); // C/O là dịch vụ xuất khẩu
   let rows=allLots.filter(function(r){ const sv=(r.svcs||{}).co; return sv&&sv.on; });
 
   window._coRptSort=window._coRptSort||{dir:'desc'}; // mặc định: ETD lớn hơn (mới hơn) ở trên
@@ -43380,7 +43540,7 @@ async function coReportExportExcel(){
   const ExcelJS=window.ExcelJS;
   if(!ExcelJS){toast('Đang tải thư viện Excel, thử lại sau','error');return;}
   const fs=window._coRptFilter||{};
-  const allLots=[...(cache.xuat||[])];
+  const allLots=_saleScope([...(cache.xuat||[])]);
   let rows=allLots.filter(function(r){ const sv=(r.svcs||{}).co; return sv&&sv.on; });
   rows=rows.filter(function(r){
     if(fs.from&&(r.etd||'')<fs.from)return false;
@@ -43428,7 +43588,7 @@ window.coReportExportExcel=coReportExportExcel;
 
 function coReportExportPDF(){
   const fs=window._coRptFilter||{};
-  const allLots=[...(cache.xuat||[])];
+  const allLots=_saleScope([...(cache.xuat||[])]);
   let rows=allLots.filter(function(r){ const sv=(r.svcs||{}).co; return sv&&sv.on; });
   rows=rows.filter(function(r){
     if(fs.from&&(r.etd||'')<fs.from)return false;
@@ -43513,7 +43673,7 @@ function _phytoReportDefaultTo(){ const d=new Date(); d.setDate(d.getDate()+2); 
 
 function renderPhytoReport(){
   const pg=g('page-phyto-report'); if(!pg)return;
-  const allLots=[...(cache.xuat||[])]; // Kiểm dịch thực vật là dịch vụ xuất khẩu, giống C/O
+  const allLots=_saleScope([...(cache.xuat||[])]); // Kiểm dịch thực vật là dịch vụ xuất khẩu, giống C/O
   let rows=allLots.filter(function(r){
     const svcs=r.svcs||{};
     const phy=_findSvcByNameOrCode(svcs,'Kiểm dịch thực vật','PHY','phyto');
@@ -43626,7 +43786,7 @@ async function phytoReportExportExcel(){
   const ExcelJS=window.ExcelJS;
   if(!ExcelJS){toast('Đang tải thư viện Excel, thử lại sau','error');return;}
   const fs=window._phytoRptFilter||{};
-  const allLots=[...(cache.xuat||[])];
+  const allLots=_saleScope([...(cache.xuat||[])]);
   let rows=allLots.filter(function(r){
     const svcs=r.svcs||{};
     const phy=_findSvcByNameOrCode(svcs,'Kiểm dịch thực vật','PHY','phyto');
@@ -43683,7 +43843,7 @@ window.phytoReportExportExcel=phytoReportExportExcel;
 
 function phytoReportExportPDF(){
   const fs=window._phytoRptFilter||{};
-  const allLots=[...(cache.xuat||[])];
+  const allLots=_saleScope([...(cache.xuat||[])]);
   let rows=allLots.filter(function(r){
     const svcs=r.svcs||{};
     const phy=_findSvcByNameOrCode(svcs,'Kiểm dịch thực vật','PHY','phyto');
@@ -43769,7 +43929,7 @@ function _fumiReportDefaultTo(){ const d=new Date(); d.setDate(d.getDate()+2); r
 
 function renderFumiReport(){
   const pg=g('page-fumi-report'); if(!pg)return;
-  const allLots=[...(cache.xuat||[]),...(cache.nhap||[])];
+  const allLots=_saleScope([...(cache.xuat||[]),...(cache.nhap||[])]);
   let rows=allLots.filter(function(r){
     const svcs=r.svcs||{};
     const fum=_findSvcByNameOrCode(svcs,'Hun trùng','FUM','fumi');
@@ -48720,7 +48880,7 @@ window._dmDoExportExcel=_dmDoExportExcel;
 function renderDmSavedList(){
   const box=g('dmSavedList'); if(!box)return;
   const q=(g('dmSavedSearch')?.value||'').toLowerCase().trim();
-  const allR=[...cache.xuat.map(r=>({...r,_tt:'xuat'})),...cache.nhap.map(r=>({...r,_tt:'nhap'}))];
+  const allR=_saleScope([...cache.xuat.map(r=>({...r,_tt:'xuat'})),...cache.nhap.map(r=>({...r,_tt:'nhap'}))]);
   let saved=allR.filter(function(r){return r.docData&&r.docData.savedAt;}).sort(function(a,b){return (b.docData.savedAt||0)-(a.docData.savedAt||0);});
   // Nếu mở Document Maker TỪ 1 LÔ cụ thể (_dmScopeLot) → chỉ hiện chứng từ của lô đó.
   // Nếu mở từ sidebar (module Document Maker) → hiện TẤT CẢ chứng từ.
@@ -48753,7 +48913,7 @@ function dmSearchLot(){
   const q=(g('dmSearch')?.value||'').toLowerCase().trim();
   const box=g('dmSearchResults');
   if(!q){box.innerHTML='';return;}
-  const allR=[...cache.xuat.map(r=>({...r,_tt:'xuat'})),...cache.nhap.map(r=>({...r,_tt:'nhap'}))];
+  const allR=_saleScope([...cache.xuat.map(r=>({...r,_tt:'xuat'})),...cache.nhap.map(r=>({...r,_tt:'nhap'}))]);
   const matches=allR.filter(function(r){
     const allBk=(r.bookings&&r.bookings.length?r.bookings.map(function(b){return b.bookingNo||'';}):[r.bookingNo||'']).join(' ').toLowerCase();
     return (r.jobNo||'').toLowerCase().includes(q)||(r.mblNo||'').toLowerCase().includes(q)||allBk.includes(q);
@@ -51863,8 +52023,8 @@ function _bkE(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,
 function _bkJs(v){return String(v==null?'':v).replace(/\\/g,'\\\\').replace(/'/g,"\\'");}
 function _bkFd(iso){ if(!iso)return '—'; const m=String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/); return m?(m[3]+'/'+m[2]+'/'+m[1]):String(iso); }
 function _bkRole(){ return (currentProfile&&currentProfile.role)||'viewer'; }
-function _bkCanCreate(){ return _bkCanProcess(); }   // admin, doc, cus
-function _bkCanProcess(){ const r=_bkRole(); return r==='admin'||r==='doc'||r==='cus'; }
+function _bkCanCreate(){ return _bkCanProcess(); }   // admin, doc, cus, sale (Sale: chỉ booking của khách mình — chặn ở lớp ghi)
+function _bkCanProcess(){ const r=_bkRole(); return r==='admin'||r==='doc'||r==='cus'||r==='sale'; }
 function _bkIsXK(r){ return (r.loaiHang||'XK - Xuất khẩu').indexOf('XK')===0 || String(r.jobNo||'').indexOf('XK')===0; }
 function _bkLotBks(r){ return (r.bookings&&r.bookings.length)?r.bookings:[{bookingNo:r.bookingNo||'',vol:r.vol||'',typeCont:r.typeCont||''}]; }
 function _bkLotBkNo(r){ return _bkLotBks(r).map(function(b){return b.bookingNo;}).filter(Boolean).join(', '); }
