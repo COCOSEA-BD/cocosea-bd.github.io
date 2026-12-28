@@ -2249,7 +2249,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.33';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.34';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -3010,7 +3010,7 @@ async function _uiSaveCustomization(){
   const cfg=_uiBuildCfgFromForm();
   setLoading(true,'Đang lưu cấu hình giao diện...');
   try{
-    await db.collection('_config').doc('uiCustomization').set(Object.assign({},cfg,{updatedAt:Date.now(),updatedBy:currentUser.email}));
+    await db.collection('_config').doc('uiCustomization').set(Object.assign({},cfg,{updatedAt:Date.now(),updatedBy:currentUser.email},(window._sfx?{seasonFx:Object.assign({},window._sfx.cfg(),{updatedAt:Date.now(),updatedBy:currentUser.email})}:{})));
     _uiCustomConfig=cfg;
     _uiApplyCustomization(cfg);
     toast('Đã áp dụng giao diện mới cho tất cả người dùng');
@@ -36763,7 +36763,8 @@ function renderSettings(){
   const tab7Html=tabPanel('ui',
     tabSectionHeader('ti-palette','Giao diện','Tùy chỉnh hiển thị Dashboard, Topbar và hình nền — chỉ Admin. Không ảnh hưởng dữ liệu hay chức năng khác.')
     +_uiActionBar,
-    stgBox('uiBg','ti-photo','Hình nền chung (mọi trang trừ Dashboard nếu Dashboard dùng nền riêng)','',
+    stgBox('uiSeason','ti-snowflake','Hiệu ứng theo mùa (Xuân · Hạ · Thu · Đông)','',(window._sfx?window._sfx.bodyHtml():''))
+    +stgBox('uiBg','ti-photo','Hình nền chung (mọi trang trừ Dashboard nếu Dashboard dùng nền riêng)','',
       '<div style="display:flex;flex-direction:column;gap:12px">'
         +'<div class="fi"><label class="lbl">Ảnh nền</label><select id="ui_bg_mode" onchange="g(\'ui_bg_url_wrap\').style.display=this.value===\'custom\'?\'block\':\'none\';_uiPreviewFromForm()">'
           +'<option value="default">Mặc định (ảnh hệ thống hiện tại)</option>'
@@ -61128,5 +61129,194 @@ setTimeout(setWm,300);
 })();
 </script>
 <div id="xuat-tabbar-wrap" style="display:none"></div>
+<script id="sfx-js">
+/* A 3.34 — Hiệu ứng theo mùa (Xuân/Hạ/Thu/Đông). CHỈ TRANG TRÍ: canvas pointer-events:none, chỉ vẽ trong dải nền xanh phía trên,
+   Admin bật/tắt cho TẤT CẢ người dùng (lưu trong _config/uiCustomization.seasonFx). Không đụng dữ liệu/logic. */
+(function(){
+'use strict';
+var KEY='cf_sfx';
+var SEA={
+ spring:{n:'Xuân',sub:'Hoa đào · hoa mai rơi',c:'#EC4899',tint:'radial-gradient(520px 200px at 0% 0%,rgba(255,170,200,.20),transparent 70%),radial-gradient(420px 180px at 100% 100%,rgba(255,214,120,.14),transparent 70%)'},
+ summer:{n:'Hạ',sub:'Nắng vàng · bong bóng biển',c:'#F59E0B',tint:'radial-gradient(420px 260px at 100% 0%,rgba(255,214,90,.30),transparent 70%)'},
+ autumn:{n:'Thu',sub:'Lá vàng · lá đỏ rơi',c:'#EA580C',tint:'radial-gradient(600px 220px at 100% 100%,rgba(234,120,40,.20),transparent 70%),radial-gradient(420px 180px at 0% 0%,rgba(250,190,70,.12),transparent 70%)'},
+ winter:{n:'Đông',sub:'Tuyết rơi nhẹ',c:'#2F6FDE',tint:'linear-gradient(180deg,rgba(210,230,255,.14),transparent 70%)'}
+};
+var cfg={on:false,season:'winter',auto:false,dens:1};
+try{var c0=JSON.parse(localStorage.getItem(KEY)||'null');if(c0)cfg=norm(c0);}catch(e){}
+function norm(d){d=d||{};var dn=+d.dens;if(!(dn>=0.4&&dn<=1.6))dn=1;return {on:!!d.on,season:SEA[d.season]?d.season:'winter',auto:!!d.auto,dens:dn};}
+function curSeason(){if(cfg.auto){var m=new Date().getMonth()+1;return m<=3?'spring':m<=6?'summer':m<=9?'autumn':'winter';}return cfg.season;}
+var reduce=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+var cv=null,cx=null,tint=null,W=0,H=0,DPR=1,parts=[],t=0,running=false,last=0,seasonNow='',hostEl=null,hostSel=null,hostAt=0;
+var PAL={spring:[['#FFB3CC','#F472A8'],['#FFD3E1','#F9A8C9'],['#FFE066','#F5B53F']],autumn:[['#F59E0B','#B45309'],['#EF4444','#991B1B'],['#FBBF24','#D97706'],['#EA580C','#9A3412']]};
+function R(a,b){return a+Math.random()*(b-a);}
+function mk(kind,initial){
+ var z=R(.55,1.15),p={k:kind,z:z,x:R(-20,W+20),y:initial?R(-30,H):R(-50,-8),ph:R(0,6.28),f:R(.6,1.6),rot:R(0,6.28),vr:R(-1.6,1.6),a:R(.6,.95)};
+ if(kind==='petal'){p.s=R(7,12)*z;p.vy=R(26,46);p.amp=R(18,40);p.pal=PAL.spring[(Math.random()*2.4)|0];p.mai=Math.random()<.22;if(p.mai){p.s*=1.25;p.pal=PAL.spring[2];}}
+ if(kind==='leaf'){p.s=R(11,18)*z;p.vy=R(30,58);p.amp=R(26,60);p.pal=PAL.autumn[(Math.random()*4)|0];p.vr*=.7;}
+ if(kind==='snow'){p.s=R(1.6,4.4)*z;p.vy=R(22,50);p.amp=R(10,26);p.flake=p.s>3.4&&Math.random()<.5;if(p.flake)p.s=R(6,10)*z;p.a=Math.min(1,p.a+.1);}
+ if(kind==='bubble'){p.s=R(4,12)*z;p.vy=-R(14,38);p.amp=R(6,16);p.y=initial?R(0,H):H+R(6,40);p.a=R(.45,.8);}
+ if(kind==='spark'){p.s=R(5,10);p.vy=0;p.amp=0;p.x=R(W*.3,W);p.y=R(2,H*.9);p.life=R(0,6.28);p.f=R(1.2,2.6);}
+ return p;}
+function want(){
+ var af=Math.max(.3,Math.min(1.5,W*H/(1280*480))),d=cfg.dens*af*(W<=768?.6:1),s=seasonNow,o={};
+ if(s==='spring')o.petal=Math.round(34*d);
+ if(s==='autumn')o.leaf=Math.round(26*d);
+ if(s==='winter')o.snow=Math.round(80*d);
+ if(s==='summer'){o.bubble=Math.round(16*d);o.spark=Math.round(12*d);}
+ return o;}
+function ensureCount(){
+ var w=want(),k,n,have={};
+ parts=parts.filter(function(p){return w[p.k]!==undefined;});
+ parts.forEach(function(p){have[p.k]=(have[p.k]||0)+1;});
+ for(k in w){n=have[k]||0;while(n<w[k]){parts.push(mk(k,true));n++;}
+  if(n>w[k]){var cut=n-w[k];for(var i=parts.length-1;i>=0&&cut>0;i--){if(parts[i].k===k){parts.splice(i,1);cut--;}}}}
+}
+function drawPetal(p){cx.save();cx.translate(p.x,p.y);cx.rotate(p.rot);cx.scale(1,.55+.45*Math.abs(Math.cos(p.ph+t*p.f)));
+ if(p.mai){for(var i=0;i<5;i++){cx.rotate(1.2566);cx.beginPath();cx.arc(0,-p.s*.55,p.s*.5,0,6.283);cx.fillStyle=p.pal[0];cx.fill();cx.lineWidth=.6;cx.strokeStyle=p.pal[1];cx.stroke();}
+  cx.beginPath();cx.arc(0,0,p.s*.22,0,6.283);cx.fillStyle='#B45309';cx.fill();}
+ else{cx.beginPath();cx.moveTo(0,-p.s);cx.bezierCurveTo(p.s*.9,-p.s*.7,p.s*.7,p.s*.6,0,p.s);cx.bezierCurveTo(-p.s*.7,p.s*.6,-p.s*.9,-p.s*.7,0,-p.s);
+  var g=cx.createLinearGradient(0,-p.s,0,p.s);g.addColorStop(0,p.pal[0]);g.addColorStop(1,p.pal[1]);cx.fillStyle=g;cx.fill();
+  cx.beginPath();cx.moveTo(-p.s*.12,-p.s);cx.lineTo(0,-p.s*.7);cx.lineTo(p.s*.12,-p.s);cx.fillStyle='rgba(255,255,255,.55)';cx.fill();}
+ cx.restore();}
+function drawLeaf(p){cx.save();cx.translate(p.x,p.y);cx.rotate(p.rot);cx.scale(.55+.45*Math.abs(Math.cos(p.ph+t*p.f)),1);var s=p.s;
+ cx.beginPath();cx.moveTo(0,-s);cx.bezierCurveTo(s*.9,-s*.55,s*.8,s*.45,0,s);cx.bezierCurveTo(-s*.8,s*.45,-s*.9,-s*.55,0,-s);
+ var g=cx.createLinearGradient(-s,-s,s,s);g.addColorStop(0,p.pal[0]);g.addColorStop(1,p.pal[1]);cx.fillStyle=g;cx.fill();
+ cx.strokeStyle='rgba(90,40,10,.55)';cx.lineWidth=.9;cx.beginPath();cx.moveTo(0,-s*.95);cx.lineTo(0,s*1.15);cx.stroke();
+ cx.lineWidth=.6;for(var i=-2;i<=2;i++){if(!i)continue;cx.beginPath();cx.moveTo(0,i*s*.25);cx.lineTo(Math.sign(i)*s*.5,i*s*.25-s*.22);cx.moveTo(0,i*s*.25);cx.lineTo(-Math.sign(i)*s*.5,i*s*.25-s*.22);cx.stroke();}
+ cx.restore();}
+function drawSnow(p){cx.save();cx.translate(p.x,p.y);
+ if(p.flake){cx.rotate(p.rot);cx.strokeStyle='#fff';cx.shadowColor='rgba(60,110,210,.9)';cx.shadowBlur=4;cx.lineWidth=1.5;cx.lineCap='round';
+  for(var i=0;i<6;i++){cx.rotate(1.0472);cx.beginPath();cx.moveTo(0,0);cx.lineTo(0,-p.s);cx.moveTo(0,-p.s*.55);cx.lineTo(p.s*.28,-p.s*.8);cx.moveTo(0,-p.s*.55);cx.lineTo(-p.s*.28,-p.s*.8);cx.stroke();}}
+ else{cx.beginPath();cx.arc(0,0,p.s,0,6.283);cx.fillStyle='#fff';cx.shadowColor='rgba(70,120,210,.85)';cx.shadowBlur=5;cx.fill();}
+ cx.restore();}
+function drawBubble(p){cx.save();cx.translate(p.x,p.y);cx.beginPath();cx.arc(0,0,p.s,0,6.283);
+ var g=cx.createRadialGradient(-p.s*.3,-p.s*.35,p.s*.1,0,0,p.s);g.addColorStop(0,'rgba(255,255,255,.55)');g.addColorStop(1,'rgba(120,190,255,.12)');cx.fillStyle=g;cx.fill();
+ cx.lineWidth=1;cx.strokeStyle='rgba(150,200,255,'+(p.a*.9)+')';cx.stroke();cx.beginPath();cx.arc(-p.s*.32,-p.s*.35,p.s*.2,0,6.283);cx.fillStyle='rgba(255,255,255,.85)';cx.fill();cx.restore();}
+function drawSpark(p){var a=.5+.5*Math.sin(p.life+t*p.f);if(a<.05)return;cx.save();cx.translate(p.x,p.y);cx.globalAlpha=a;cx.scale(a*.5+.5,a*.5+.5);cx.fillStyle='#FFE08A';cx.shadowColor='#FFC83D';cx.shadowBlur=8;
+ var s=p.s;cx.beginPath();cx.moveTo(0,-s);cx.quadraticCurveTo(0,0,s,0);cx.quadraticCurveTo(0,0,0,s);cx.quadraticCurveTo(0,0,-s,0);cx.quadraticCurveTo(0,0,0,-s);cx.fill();cx.restore();}
+function drawSun(){var x=W-80,y=Math.min(46,H*.2),L=Math.max(H*1.6,260);cx.save();cx.globalCompositeOperation='lighter';
+ var RR=Math.max(180,Math.min(H*.9,420)),g=cx.createRadialGradient(x,y,0,x,y,RR);g.addColorStop(0,'rgba(255,230,120,.65)');g.addColorStop(.25,'rgba(255,200,60,.28)');g.addColorStop(1,'rgba(255,200,60,0)');cx.fillStyle=g;cx.fillRect(x-RR,y-RR,RR*2,RR*2);
+ cx.translate(x,y);cx.rotate(t*.05);for(var i=0;i<9;i++){cx.rotate(.698);var gr=cx.createLinearGradient(0,0,0,L);gr.addColorStop(0,'rgba(255,225,120,.20)');gr.addColorStop(1,'rgba(255,225,120,0)');cx.fillStyle=gr;cx.beginPath();cx.moveTo(-6,0);cx.lineTo(6,0);cx.lineTo(60+18*Math.sin(t*.4+i),L);cx.lineTo(-60-18*Math.sin(t*.3+i),L);cx.fill();}
+ cx.restore();}
+function step(dt){t+=dt;var wind=Math.sin(t*.35)*14+8;
+ for(var i=0;i<parts.length;i++){var p=parts[i];if(p.k==='spark')continue;
+  p.y+=p.vy*dt;p.x+=(Math.sin(t*p.f+p.ph)*p.amp*.6+(p.k==='bubble'?0:wind))*dt;p.rot+=p.vr*dt;
+  if(p.k==='bubble'){if(p.y<-16)parts[i]=mk('bubble',false);}
+  else if(p.y>H+24||p.x>W+60||p.x<-60)parts[i]=mk(p.k,false);}}
+function frame(){cx.clearRect(0,0,W,H);
+ if(seasonNow==='summer')drawSun();
+ for(var i=0;i<parts.length;i++){var p=parts[i];cx.globalAlpha=p.a;
+  if(p.k==='petal')drawPetal(p);else if(p.k==='leaf')drawLeaf(p);else if(p.k==='snow')drawSnow(p);else if(p.k==='bubble')drawBubble(p);else drawSpark(p);cx.globalAlpha=1;}}
+/* ── Tìm đáy dải nền xanh của trang đang mở (cùng quy tắc với hình chìm tĩnh: setWm) ── */
+var PG=[['#xuat-list-view','.toolbar'],['#page-thu-chi','.fn-bar'],['#page-doi-tac','.crm3-type-tabs'],['#page-booking','.bk-tool'],['#page-notes','.cal-stats'],['#page-service-report','.cal-pagehead'],['#page-vessel','.vt2-kpi-row'],['#page-salesupport',':scope>div:nth-child(2)'],['#page-settings','@settings']];
+function vis(el){return !!el&&el.offsetParent!==null;}
+function pickHost(){
+ hostEl=null;hostSel=null;
+ var hero=document.querySelector('.u2d-hero');if(vis(hero)){hostEl=hero;hostSel='@hero';return;}
+ for(var i=0;i<PG.length;i++){var h=document.querySelector(PG[i][0]);if(vis(h)){hostEl=h;hostSel=PG[i][1];return;}}
+}
+function bandBottom(){
+ var tn=document.querySelector('.topnav'),b=tn?tn.getBoundingClientRect().bottom:0;
+ var tb=document.getElementById('xuat-tabbar-wrap');if(vis(tb)){var r0=tb.getBoundingClientRect();if(r0.height>0)b=Math.max(b,r0.bottom);}
+ var now=Date.now();if(now-hostAt>400||(hostEl&&!document.contains(hostEl))){hostAt=now;pickHost();}
+ if(hostEl&&hostEl.offsetParent!==null){
+  var rr=null;
+  if(hostSel==='@hero')rr=hostEl.getBoundingClientRect().bottom-40;
+  else if(hostSel==='@settings')rr=hostEl.getBoundingClientRect().top+140;
+  else{var to=hostEl.querySelector(hostSel);if(vis(to))rr=to.getBoundingClientRect().bottom-(hostEl.id==='xuat-list-view'?16:0);}
+  if(rr!==null)b=Math.max(b,rr);}
+ return Math.max(0,Math.min(window.innerHeight,Math.round(b)));}
+function layout(){
+ var w=document.documentElement.clientWidth,h=bandBottom();
+ if(h<8){cv.style.display='none';tint.style.display='none';return false;}
+ cv.style.display='';tint.style.display='';
+ if(w!==W||Math.abs(h-H)>=1){
+  var resized=(w!==W);W=w;H=h;DPR=Math.min(window.devicePixelRatio||1,2);
+  var cw=Math.round(W*DPR),ch=Math.round(H*DPR);
+  if(cv.width!==cw||cv.height!==ch){cv.width=cw;cv.height=ch;}
+  cx.setTransform(DPR,0,0,DPR,0,0);
+  cv.style.width=W+'px';cv.style.height=H+'px';tint.style.height=H+'px';
+  ensureCount();}
+ return true;}
+function build(){
+ if(cv)return;
+ tint=document.createElement('div');tint.id='sfxTint';tint.setAttribute('aria-hidden','true');
+ tint.style.cssText='position:fixed;left:0;top:0;width:100%;height:0;pointer-events:none;z-index:21;overflow:hidden';
+ cv=document.createElement('canvas');cv.id='sfxCv';cv.setAttribute('aria-hidden','true');
+ cv.style.cssText='position:fixed;left:0;top:0;pointer-events:none;z-index:22';
+ document.body.appendChild(tint);document.body.appendChild(cv);cx=cv.getContext('2d');}
+function shouldRun(){
+ if(!cfg.on||reduce)return false;
+ if(!document.body||!document.body.classList.contains('ui2'))return false;
+ if(typeof currentUser==='undefined'||!currentUser)return false;
+ var lw=document.getElementById('loginWrap');if(lw&&lw.style.display!=='none'&&getComputedStyle(lw).display!=='none')return false;
+ return true;}
+function loop(ts){
+ if(!running)return;requestAnimationFrame(loop);
+ if(document.hidden){last=ts;return;}
+ var dt=(ts-last)/1000||0;if(dt<0.024)return;last=ts;if(dt>.08)dt=.08;
+ if(!layout())return;
+ step(dt);frame();}
+function apply(){
+ var run=shouldRun();
+ if(run){
+  build();var s=curSeason();
+  if(s!==seasonNow){seasonNow=s;parts=[];tint.style.background=SEA[s].tint;W=0;}
+  if(!running){running=true;last=performance.now();cv.style.display='';tint.style.display='';requestAnimationFrame(loop);}
+ }else if(running||cv){
+  running=false;if(cv){cv.style.display='none';tint.style.display='none';cx.clearRect(0,0,cv.width,cv.height);}seasonNow='';parts=[];}
+ refreshUi();}
+/* ── Đọc/ghi cấu hình dùng chung (Firestore _config/uiCustomization.seasonFx) ── */
+var unsub=null,subUid='';
+function sub(){
+ var u=(typeof currentUser!=='undefined'&&currentUser)?currentUser.uid:'';
+ if(u===subUid)return;
+ if(unsub){try{unsub();}catch(e){}unsub=null;}
+ subUid=u;if(!u)return;
+ try{unsub=db.collection('_config').doc('uiCustomization').onSnapshot(function(s){
+   if(!s||!s.exists)return;var d=s.data()||{};if(!d.seasonFx)return;
+   cfg=norm(d.seasonFx);try{localStorage.setItem(KEY,JSON.stringify(cfg));}catch(e){}apply();},function(){});}catch(e){}}
+function save(){
+ try{localStorage.setItem(KEY,JSON.stringify(cfg));}catch(e){}
+ if(typeof currentProfile==='undefined'||!currentProfile||currentProfile.role!=='admin'){return;}
+ try{db.collection('_config').doc('uiCustomization').set({seasonFx:Object.assign({},cfg,{updatedAt:Date.now(),updatedBy:(currentUser&&currentUser.email)||''})},{merge:true})
+   .then(function(){if(typeof toast==='function')toast('Đã áp dụng hiệu ứng mùa cho tất cả người dùng');})
+   .catch(function(e){if(typeof toast==='function')toast('Lỗi lưu hiệu ứng mùa: '+e.message,'error');});}catch(e){}}
+function set(p,noSave){cfg=norm(Object.assign({},cfg,p));apply();if(!noSave)save();}
+/* ── Ô cấu hình trong Cài đặt › Giao diện ── */
+function bodyHtml(){
+ var cur=curSeason(),h='<div style="display:flex;flex-direction:column;gap:12px">'
+  +'<div style="font-size:12px;color:var(--text-secondary);line-height:1.5">Tick mùa để bật hiệu ứng rơi trong <b>dải nền xanh</b> phía trên mỗi trang (không rơi xuống vùng nội dung, không chặn thao tác). Thay đổi áp dụng ngay cho <b>tất cả người dùng</b>. Bỏ tick mùa đang chọn để tắt.</div>'
+  +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px">';
+ Object.keys(SEA).forEach(function(k){var m=SEA[k],on=cfg.on&&cur===k;
+  h+='<label class="sfx-tile" data-s="'+k+'" style="display:flex;gap:10px;align-items:center;padding:11px 12px;border:1.5px solid '+(on?m.c:'var(--border-light)')+';border-radius:12px;cursor:pointer;background:'+(on?'color-mix(in srgb,'+m.c+' 9%,transparent)':'transparent')+'">'
+   +'<input type="checkbox" '+(on?'checked ':'')+'onchange="_sfx.pick(\''+k+'\',this.checked)" style="width:17px;height:17px;accent-color:'+m.c+';cursor:pointer;flex:none"/>'
+   +'<span><b style="font-size:13px;color:var(--text-primary)"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+m.c+';margin-right:6px"></span>'+m.n+'</b><br><span style="font-size:11px;color:var(--text-tertiary)">'+m.sub+'</span></span></label>';});
+ h+='</div>'
+  +'<div style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="sfxAuto" '+(cfg.auto&&cfg.on?'checked ':'')+'onchange="_sfx.auto(this.checked)" style="width:16px;height:16px;cursor:pointer"/>'
+  +'<label for="sfxAuto" class="lbl" style="margin:0;cursor:pointer">Tự chọn mùa theo tháng (Xuân T1–3 · Hạ T4–6 · Thu T7–9 · Đông T10–12)</label></div>'
+  +'<div class="fi" style="max-width:380px"><label class="lbl">Mật độ hiệu ứng (<span id="sfxDensLbl">'+Math.round(cfg.dens*100)+'%</span>)</label>'
+  +'<input type="range" id="sfxDens" min="40" max="160" step="10" value="'+Math.round(cfg.dens*100)+'" oninput="_sfx.dens(this.value,false)" onchange="_sfx.dens(this.value,true)"/></div>'
+  +'<div style="font-size:11px;color:var(--text-tertiary)">Tự tắt với máy bật chế độ giảm chuyển động, tạm dừng khi chuyển sang tab khác, giảm 40% số hạt trên điện thoại.</div></div>';
+ return h;}
+function refreshUi(){
+ var tiles=document.querySelectorAll('.sfx-tile');if(!tiles.length)return;
+ var cur=curSeason();
+ Array.prototype.forEach.call(tiles,function(el){var k=el.getAttribute('data-s'),m=SEA[k],on=cfg.on&&cur===k;
+  el.style.borderColor=on?m.c:'var(--border-light)';el.style.background=on?'color-mix(in srgb,'+m.c+' 9%,transparent)':'transparent';
+  var i=el.querySelector('input');if(i)i.checked=on;});
+ var a=document.getElementById('sfxAuto');if(a)a.checked=!!(cfg.auto&&cfg.on);
+ var d=document.getElementById('sfxDens');if(d&&document.activeElement!==d)d.value=Math.round(cfg.dens*100);
+ var l=document.getElementById('sfxDensLbl');if(l)l.textContent=Math.round(cfg.dens*100)+'%';}
+window._sfx={
+ bodyHtml:bodyHtml,cfg:function(){return Object.assign({},cfg);},set:set,
+ pick:function(k,on){if(on)set({on:true,season:k,auto:false});else set({on:false,auto:false});},
+ auto:function(on){if(on)set({on:true,auto:true});else set({auto:false});},
+ dens:function(v,commit){cfg=norm(Object.assign({},cfg,{dens:(+v)/100}));var l=document.getElementById('sfxDensLbl');if(l)l.textContent=Math.round(cfg.dens*100)+'%';if(running){W=0;}if(commit)save();}
+};
+setInterval(function(){sub();apply();},1000);
+setTimeout(function(){sub();apply();},300);
+})();
+</script>
 </body>
 </html>
