@@ -2249,7 +2249,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.37';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.39';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -2736,6 +2736,167 @@ function _saleInstallWriteGuard(FS){
 }
 window._saleInstallWriteGuard=_saleInstallWriteGuard;
 try{ _saleInstallWriteGuard(firebase.firestore); }catch(e){ console.warn('saleGuard',e); }
+
+/* ═══════════════════════════════════════════════════════════════════════════════════════════
+   A 3.38 — NHẬT KÝ LÔ HÀNG TỰ ĐỘNG (tab Lịch sử)
+   Mọi thao tác GHI vào lots_xuat / lots_nhap (set-merge / update, kể cả batch) đều được so với dữ liệu trước đó
+   rồi ghi vào eventLog của lô: Fill giá, khóa/mở khóa giá, dịch vụ, Costing, Invoice/Debit Note, VAT, tỷ giá,
+   thanh toán, trạng thái, cont/booking, trucking... Chỗ nào ĐÃ có log riêng trong vòng ~2 giây (logLotEvent) thì
+   không ghi trùng. Ghi hàng loạt (>6 lô / 10 giây: backfill, import) bị bỏ qua để không làm phình lịch sử.
+   ═══════════════════════════════════════════════════════════════════════════════════════════ */
+const _AUD={last:{},burst:{}};
+const _AUD_SKIP={eventLog:1,updatedAt:1,updatedBy:1,createdAt:1,createdBy:1,revises:1,reviseOpen:1,docs:1,nonRfBy:1,nonRfAt:1,
+  roeFrozenAt:1,roeFrozenBy:1,dnPayCashTxId:1,releasedAt:1,releasedBy:1,lastUserEdit:1};
+const _AUD_MAP={
+  svcOrder:['svc','Đổi thứ tự dịch vụ'],
+  costing:['costing','Cập nhật Costing'],costingStatus:['costing','Cập nhật Costing'],costingDone:['costing','Cập nhật Costing'],
+  comKb:['update','Cập nhật COM / KB'],nonRf:['update','Cập nhật Non-RF'],
+  dnPayments:['pay','Cập nhật thanh toán khách'],dnPayStatus:['pay','Cập nhật thanh toán khách'],dnPayDate:['pay','Cập nhật thanh toán khách'],
+  dnPayBank:['pay','Cập nhật thanh toán khách'],dnPayAmount:['pay','Cập nhật thanh toán khách'],apPaidTotal:['pay','Cập nhật thanh toán NCC'],
+  dnNo:['invoice','Cập nhật số Debit Note'],dnByParty:['invoice','Cập nhật số Debit Note theo Booking Party'],dnStatus:['invoice','Cập nhật trạng thái Debit Note'],
+  vatInvoices:['invoice','Cập nhật hóa đơn VAT'],
+  roe:['invoice','Cập nhật tỷ giá (ROE)'],roeSrc:['invoice','Cập nhật tỷ giá (ROE)'],roeFrozen:['invoice','Cập nhật tỷ giá (ROE)'],
+  status:['status','Đổi trạng thái lô'],priceLocked:['price','Fill giá: khóa / mở khóa'],
+  containers:['cont','Cập nhật Cont / Seal'],bookingConts:['cont','Cập nhật Cont theo booking'],bookings:['cont','Cập nhật Booking của lô'],
+  truckings:['trucking','Cập nhật Trucking'],locked:['update','Khóa / mở khóa lô']
+};
+const _AUD_FLD={on:'Bật',price:'Giá bán',cost:'Giá vốn / Đơn giá',cur:'Tiền tệ',qty:'Số lượng',unit:'ĐVT',invoice:'Hóa đơn',party:'Booking Party',
+  svcSupplier:'NCC',apPaidStatus:'TT NCC',vat:'VAT',refNo:'Ref No',note:'Ghi chú',
+  dnNo:'Số DN',dnStatus:'Trạng thái DN',roe:'Tỷ giá (ROE)',roeSrc:'Nguồn tỷ giá',jobNo:'Job ID',loaiHang:'Loại hàng',dnPayStatus:'TT khách',dnPayAmount:'Số tiền thu',dnPayDate:'Ngày thu',dnPayBank:'Ngân hàng',apPaidTotal:'Đã trả NCC',comKb:'COM / KB',costingStatus:'Trạng thái Costing',locked:'Khóa lô'};
+function _audSentinel(x){ return !!x&&typeof x==='object'&&typeof x.isEqual==='function'; }
+function _audFmt(v){
+  if(v==null||v==='')return '(trống)';
+  if(typeof v==='number')return v.toLocaleString('en-US');
+  if(typeof v==='boolean')return v?'Có':'Không';
+  if(_audSentinel(v))return '(xóa)';
+  if(Array.isArray(v))return v.length+' dòng';
+  if(typeof v==='object')return '…';
+  const t=String(v); return t.length>60?t.slice(0,57)+'…':t;
+}
+function _audGet(o,path){ let c=o; const a=String(path).split('.'); for(let i=0;i<a.length;i++){ if(c==null)return undefined; c=c[a[i]]; } return c; }
+function _audSvcName(k,pv,nw){ const m=(typeof SVCS!=='undefined')?SVCS.find(function(x){return x.key===k;}):null; return (nw&&nw._name)||(pv&&pv._name)||(nw&&nw.customName)||(pv&&pv.customName)||(m&&m.name)||k; }
+// So sánh 1 dịch vụ: trả về [dòng mô tả...] và cờ có đổi giá
+function _audSvcDiff(k,pv,nw,out){
+  const nm=_audSvcName(k,pv,nw);
+  if(_audSentinel(nw)||nw===null){ if(pv&&pv.on)out.lines.push('Xóa dịch vụ: '+nm); else out.lines.push('Xóa dịch vụ: '+nm); return; }
+  if(!pv){ if(nw&&nw.on!==false)out.lines.push('Thêm dịch vụ: '+nm+(nw.price?(' — giá '+_audFmt(parseFloat(nw.price))):'')); out.touched=true; return; }
+  Object.keys(nw||{}).forEach(function(f){
+    if(f.charAt(0)==='_'||f==='confirmedAt'||f==='confirmedBy')return;
+    const a=pv[f], b=nw[f];
+    if(f==='dnData'){ if(a!==b)out.lines.push(nm+' — File Debit Note: '+(b?'tải lên / thay file':'xóa file')); return; }
+    if(b&&typeof b==='object'&&!_audSentinel(b))return;
+    if(typeof b==='string'&&b.length>120)return;
+    if(String(a==null?'':a)===String(b==null?'':b))return;
+    if((a==null||a===''||a===0)&&(b==null||b===''||b===0))return;
+    if(f==='on'){ out.lines.push((b?'Bật':'Tắt')+' dịch vụ: '+nm); return; }
+    if(f==='price'||f==='cost'||f==='cur'||f==='qty'||f==='unit')out.price=true;
+    out.lines.push(nm+' — '+(_AUD_FLD[f]||f)+': '+_audFmt(a)+' → '+_audFmt(b));
+  });
+}
+function _audPrepare(path,data,op,opts){
+  const m=String(path||'').match(/^\/?lots_(xuat|nhap)\/([^\/]+)$/); if(!m)return null;
+  if(!data||typeof data!=='object'||Array.isArray(data))return null;
+  if(op==='set'&&!(opts&&opts.merge))return null;                       // set toàn bộ = tạo / import
+  if(typeof currentUser==='undefined'||!currentUser)return null;
+  const tt=m[1], id=m[2];
+  const keys=Object.keys(data); if(!keys.length||'eventLog' in data)return null;
+  // chống ghi hàng loạt
+  const now=Date.now(); _AUD.burst[id]=now;
+  let n=0; Object.keys(_AUD.burst).forEach(function(k){ if(now-_AUD.burst[k]>10000)delete _AUD.burst[k]; else n++; });
+  if(n>6)return null;
+  const lot=((typeof cache!=='undefined'&&cache[tt])||[]).find(function(x){return x._id===id;})||{};
+  const groups={}; const add=function(type,action,line){ const k=type+'|'+action; (groups[k]=groups[k]||{type:type,action:action,lines:[]}); if(line)groups[k].lines.push(line); };
+  const svcOut={lines:[],price:false,touched:false};
+  const seenTop={};
+  keys.forEach(function(key){
+    const base=key.split('.')[0]; if(_AUD_SKIP[base])return;
+    const nv=data[key];
+    if(base==='svcs'){
+      const parts=key.split('.');
+      if(parts.length===1){
+        const prev=lot.svcs||{}; if(nv&&typeof nv==='object'&&!_audSentinel(nv)){ Object.keys(nv).forEach(function(k){ _audSvcDiff(k,prev[k],nv[k],svcOut); }); }
+      }else if(parts.length===2){
+        _audSvcDiff(parts[1],(lot.svcs||{})[parts[1]],nv,svcOut);
+      }else{
+        const pv=(lot.svcs||{})[parts[1]]||{}; const f={}; f[parts.slice(2).join('.')]=nv; _audSvcDiff(parts[1],pv,Object.assign({},pv,f),svcOut);
+      }
+      return;
+    }
+    if(seenTop[base])return; seenTop[base]=1;
+    const ov=_audGet(lot,key);
+    const isObj=nv&&typeof nv==='object'&&!_audSentinel(nv);
+    if(isObj){
+      let same=false; try{ same=(ov!==nv)&&JSON.stringify(ov)===JSON.stringify(nv); }catch(e){}
+      if(same)return;                                                    // lưu lại y nguyên
+    }else{
+      if(String(ov==null?'':ov)===String(nv==null?'':nv))return;
+    }
+    const mp=_AUD_MAP[base];
+    let line='';
+    if(isObj){ line=Array.isArray(nv)?(nv.length+' dòng'):''; }
+    else line=(_AUD_FLD[base]||base)+': '+_audFmt(ov)+' → '+_audFmt(nv);
+    if(base==='priceLocked'){ add('price',nv?'Khóa Fill giá':'Mở khóa Fill giá',''); return; }
+    if(base==='status'){ add('status','Đổi trạng thái lô',_audFmt(ov)+' → '+_audFmt(nv)); return; }
+    if(base==='nonRf'){ add('update',nv?'Tick Non-RF':'Bỏ tick Non-RF',''); return; }
+    if(mp)add(mp[0],mp[1],line);
+    else add('update','Cập nhật thông tin lô hàng',isObj?(base+(line?(' ('+line+')'):'')):line);
+  });
+  if(svcOut.lines.length||svcOut.price){
+    if(svcOut.price)add('price','Fill giá / cập nhật giá dịch vụ','');
+    else add('svc','Cập nhật dịch vụ','');
+    const gk=Object.keys(groups).filter(function(k){return /^(price|svc)\|/.test(k)&&/dịch vụ|giá/i.test(k);}).pop();
+    svcOut.lines.forEach(function(l){ groups[gk].lines.push(l); });
+  }
+  const list=Object.keys(groups).map(function(k){ const g=groups[k]; if(g.lines.length>14){ const more=g.lines.length-14; g.lines=g.lines.slice(0,14); g.lines.push('… và '+more+' thay đổi khác'); } return g; });
+  if(!list.length)return null;
+  return {id:id,tt:tt,t0:now,groups:list};
+}
+function _audSchedule(info){
+  if(!info)return;
+  setTimeout(function(){
+    if((_AUD.last[info.tt+'/'+info.id]||0)>=info.t0-1500)return;          // đã có log riêng cho lần ghi này
+    window.__audInt=true;
+    try{ info.groups.slice(0,4).forEach(function(g){
+      try{ logLotEvent(info.id,info.tt,g.type,g.action,g.lines.join('\n').slice(0,1200)); }catch(e){}
+    }); }finally{ window.__audInt=false; }
+  },1800);
+}
+function _audInstall(FS){
+  if(!FS||FS.__audHook)return false; FS.__audHook=true;
+  const dp=FS.DocumentReference&&FS.DocumentReference.prototype;
+  const wrapDoc=function(name){
+    if(!dp||typeof dp[name]!=='function')return; const orig=dp[name];
+    dp[name]=function(){
+      let info=null; try{ info=_audPrepare(this&&this.path,arguments[0],name,arguments[1]); }catch(e){}
+      const p=orig.apply(this,arguments);
+      if(info&&p&&typeof p.then==='function')p.then(function(){ _audSchedule(info); },function(){});
+      return p;
+    };
+  };
+  wrapDoc('set'); wrapDoc('update');
+  const bp=FS.WriteBatch&&FS.WriteBatch.prototype;
+  if(bp){
+    ['set','update'].forEach(function(name){
+      if(typeof bp[name]!=='function')return; const orig=bp[name];
+      bp[name]=function(ref,data,opts){
+        try{ const info=_audPrepare(ref&&ref.path,data,name,opts); if(info){ (this.__aud=this.__aud||[]).push(info); } }catch(e){}
+        return orig.apply(this,arguments);
+      };
+    });
+    if(typeof bp.commit==='function'){
+      const oc=bp.commit;
+      bp.commit=function(){
+        const list=this.__aud; this.__aud=null;
+        const p=oc.apply(this,arguments);
+        if(list&&list.length&&p&&typeof p.then==='function')p.then(function(){ list.forEach(_audSchedule); },function(){});
+        return p;
+      };
+    }
+  }
+  return true;
+}
+window._audInstall=_audInstall; window._audPrepare=_audPrepare;
+try{ _audInstall(firebase.firestore); }catch(e){ console.warn('audHook',e); }
 // Banner "chỉ xem" khi Sale mở lô không thuộc khách mình
 function _saleLotBannerHtml(r){
   if(!_isSale()||!r||_saleOwnsLot(r))return '';
@@ -7586,13 +7747,20 @@ bodyHtml=(_fxIsNewLot(r)?_fxInvBoxHtml(r):('<div style="display:flex;align-items
     if(!events.length){
       bodyHtml=`<div style="text-align:center;padding:40px 20px;color:var(--text-secondary)"><i class="ti ti-history" style="font-size:32px;opacity:.4"></i><div style="margin-top:8px;font-size:13px">Chưa có lịch sử hoạt động cho lô hàng này</div><div style="font-size:11px;margin-top:4px">Các thay đổi từ giờ trở đi sẽ được ghi nhận tại đây</div></div>`;
     } else {
-      const ICONS={create:'ti-circle-plus',update:'ti-edit',cont:'ti-container',svc:'ti-clipboard-list',pay:'ti-cash',trucking:'ti-truck',invoice:'ti-file-invoice',costing:'ti-calculator',status:'ti-flag',delete:'ti-trash',doc:'ti-folder',scy:'ti-package'};
-      const COLORS={create:'#16a34a',update:'#2563eb',cont:'#7c3aed',svc:'#0891b2',pay:'#d97706',trucking:'#dc2626',invoice:'#1a4b8c',costing:'#9333ea',status:'#16a34a',delete:'#dc2626',doc:'#64748b',scy:'#0d9488'};
+      const ICONS={create:'ti-circle-plus',update:'ti-edit',cont:'ti-container',svc:'ti-clipboard-list',pay:'ti-cash',trucking:'ti-truck',invoice:'ti-file-invoice',costing:'ti-calculator',status:'ti-flag',delete:'ti-trash',doc:'ti-folder',scy:'ti-package',price:'ti-currency-dollar',mail:'ti-mail',export:'ti-file-export',revise:'ti-edit-circle'};
+      const COLORS={create:'#16a34a',update:'#2563eb',cont:'#7c3aed',svc:'#0891b2',pay:'#d97706',trucking:'#dc2626',invoice:'#1a4b8c',costing:'#9333ea',status:'#16a34a',delete:'#dc2626',doc:'#64748b',scy:'#0d9488',price:'#ca8a04',mail:'#0ea5e9',export:'#475569',revise:'#ea580c'};
+      const LF=window._logFilter||'';
+      const LG={price:['price'],invoice:['invoice','export'],pay:['pay'],svc:['svc','costing'],mail:['mail'],other:['create','update','cont','trucking','status','delete','doc','scy','revise']};
+      const LGN={'':'Tất cả',price:'Fill giá',invoice:'Invoice / DN',pay:'Thanh toán',svc:'Dịch vụ / Costing',mail:'Email',other:'Khác'};
+      const filtered=LF?events.filter(function(e){return (LG[LF]||[]).indexOf(e.type)>=0;}):events;
+      const chips=Object.keys(LGN).map(function(k){ const n=k?events.filter(function(e){return LG[k].indexOf(e.type)>=0;}).length:events.length; return '<button type="button" onclick="_logSetFilter(\''+k+'\')" style="border:1px solid '+(LF===k?'#1a4b8c':'var(--border-light)')+';background:'+(LF===k?'#1a4b8c':'var(--bg-secondary)')+';color:'+(LF===k?'#fff':'var(--text-secondary)')+';border-radius:99px;padding:3px 11px;font-size:11px;font-weight:600;cursor:pointer">'+LGN[k]+' <span style="opacity:.75">'+n+'</span></button>'; }).join('');
       bodyHtml=`<div style="padding:4px 2px">
         <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:14px;display:flex;align-items:center;gap:6px"><i class="ti ti-history"></i> ${events.length} hoạt động được ghi nhận</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">${chips}</div>
+        ${filtered.length?'':'<div style="font-size:12px;color:var(--text-tertiary);padding:10px 2px">Không có hoạt động nào thuộc nhóm này.</div>'}
         <div style="position:relative;padding-left:26px">
           <div style="position:absolute;left:9px;top:6px;bottom:6px;width:2px;background:var(--border-light)"></div>
-          ${events.map(function(ev){
+          ${filtered.map(function(ev){
             const ic=ICONS[ev.type]||'ti-point';
             const col=COLORS[ev.type]||'var(--text-secondary)';
             const dt=new Date(ev.ts||Date.now());
@@ -13092,6 +13260,7 @@ async function openBookingEmail(id,tt){
   const subjParts=['[Booking Confirmation] '+routeStr, bkNo, volStr, (etdStr?'ETD '+etdStr:''), shipperKey].filter(Boolean);
   const subject=subjParts.join(' | ');
   const _att=await _bookingFileAttachment(r);
+  window._emlLotNext={id:id,tt:tt,action:'Gửi email Booking Confirmation (khách)'};
   _openEmailModal({
     title:'Email Booking → '+(shipperKey||''),
     to:toEmail, cc:ccEmail, subject:subject, bodyHtml:bodyHtml, attachments:_att?[_att]:[]
@@ -13383,6 +13552,7 @@ async function sendEmptyReleaseEmail(id,tt,bkIdx){
     closing:'Kính nhờ Quý hãng tàu hỗ trợ duyệt lệnh cấp rỗng.'});
   const subject='Duyệt lệnh Cấp rỗng - Booking: '+(bk.bookingNo||'')+'- Vol: '+volType+' /COCOSEA';
   const _att=await _bookingFileAttachment(r,bk);
+  window._emlLotNext={id:id,tt:tt,action:'Gửi email Duyệt lệnh cấp rỗng (hãng tàu)'};
   _openEmailModal({title:'Email Duyệt lệnh → '+carrierKey, to:toEmail, cc:window.COCO_MAIL, subject:subject, bodyHtml:bodyHtml, attachments:_att?[_att]:[]});
 }
 window.sendEmptyReleaseEmail=sendEmptyReleaseEmail;
@@ -13411,12 +13581,14 @@ async function sendBookingRequestEmail(id,tt){
     closing:'Kính nhờ Quý hãng tàu hỗ trợ approved và release booking.'});
   const subject='Booking request'+(bkNo?(' - Booking: '+bkNo):'')+(volType?('- Vol: '+volType):'')+' /COCOSEA';
   const _att=await _bookingFileAttachment(r);
+  window._emlLotNext={id:id,tt:tt,action:'Gửi email Booking Request (hãng tàu)'};
   _openEmailModal({title:'Email Booking Request → '+carrierKey, to:toEmail, cc:window.COCO_MAIL, subject:subject, bodyHtml:bodyHtml, attachments:_att?[_att]:[]});
 }
 window.sendBookingRequestEmail=sendBookingRequestEmail;
 
 function _openEmailModal(opts){
   // opts: {title, to, cc, subject, bodyHtml, attachments:[{filename,dataUrl}]}
+  window._emailLogLot=window._emlLotNext||null; window._emlLotNext=null;   // A 3.38: ghi Lịch sử khi bấm Send Email
   const co=_coInfo();
   window._emailAttachments=opts.attachments||[];
   const atts=window._emailAttachments;
@@ -13536,6 +13708,8 @@ function _emailDownloadEml(){
   const to=g('em_to')?.value||'';
   const cc=g('em_cc')?.value||'';
   const subject=g('em_subject')?.value||'';
+  try{ const L=window._emailLogLot; if(L&&L.id){ const an=(window._emailAttachments||[]).map(function(a){return a.filename;}).filter(Boolean);
+    logLotEvent(L.id,L.tt,'mail',L.action||'Gửi email','Đến: '+(to||'(trống)')+(cc?('\nCc: '+cc):'')+'\nTiêu đề: '+subject+(an.length?('\nĐính kèm: '+an.join(', ')):'')); } }catch(e){}
   const htmlBody=g('em_preview')?.innerHTML||'';
   const atts=window._emailAttachments||[];
   const boundary='----=_COCOSEA_'+Date.now();
@@ -14214,6 +14388,7 @@ async function sendStuffingEmail(){
     closing:'Kính nhờ Quý cảng cập nhật kế hoạch.'});
   closeOv('stuffOv');
   const _att=await _bookingFileAttachment(r,selBk);
+  window._emlLotNext={id:(info.r&&info.r._id)||detailId,tt:detailTt||currentTab,action:'Gửi email Đăng ký đóng bãi'};
   _openEmailModal({title:'Email Đăng ký đóng bãi → '+info.nccName, to:info.email, cc:window.COCO_MAIL, subject:subject, bodyHtml:bodyHtml, attachments:_att?[_att]:[]});
 }
 window.sendStuffingEmail=sendStuffingEmail;
@@ -14419,6 +14594,7 @@ async function sendTruckingEmail(){
     const a=await _bookingFileAttachment(r,bkForName,{doc:bdoc});
     if(a)_atts.push(a);
   }
+  window._emlLotNext={id:(info.r&&info.r._id)||detailId,tt:detailTt||currentTab,action:'Gửi email Trucking'};
   _openEmailModal({title:'Email Trucking → '+nccFullName, to:info.email, cc:window.COCO_MAIL, subject:subject, bodyHtml:bodyHtml, attachments:_atts});
 }
 window.sendTruckingEmail=sendTruckingEmail;
@@ -14572,6 +14748,7 @@ function printDN(){
   const cneeKey=d.cnNm||r.cnee||r.consignee||'';
   const sp=d.sp||cache.partners[shipperKey]||{};
   const cp=d.cp||cache.partners[cneeKey]||{};
+  try{ logLotEvent(r._id,d.tt||currentTab,'export','Xuất Debit Note (PDF)',dnNo+(currentParty?(' — '+currentParty):'')+((d.roe||r.roe)?('\nTỷ giá: '+_audFmt(parseFloat(d.roe||r.roe))):'')); }catch(e){}
   const debitDate=new Date().toLocaleDateString('en-GB').split('/').join('-'); // dd-mm-yyyy
   setLoading(true,'Đang tạo file PDF Debit Note...');
   _loadJsPdf(function(){
@@ -14608,6 +14785,7 @@ async function exportDnExcel(){
   const currentParty=allParties[d.currentPartyIdx||0]||'';
   const dnMap=r.dnByParty||{};
   const dnNo=(dnMap[currentParty]&&dnMap[currentParty].trim())||(dnMap['(Không party)']&&dnMap['(Không party)'].trim())||(r.dnNo&&r.dnNo.trim())||d.dnNo;
+  try{ logLotEvent(r._id,d.tt||currentTab,'export','Xuất Debit Note (Excel)',dnNo+(currentParty?(' — '+currentParty):'')); }catch(e){}
   const shipperKey=d.shipperKey||r.shipper||r.supplier||'';
   const cneeKey=d.cnNm||r.cnee||r.consignee||'';
   const sp=d.sp||cache.partners[shipperKey]||{};
@@ -33527,6 +33705,7 @@ function sendEmailDN(id, tt){
 
   function finish(allAttachments){
     closeOv('invOv'); // đóng popup Invoice/DN trước khi mở popup soạn email
+    window._emlLotNext={id:r._id,tt:(tt||currentTab),action:'Gửi email Debit Note'+(dnNo?(' '+dnNo):'')+(currentParty?(' — '+currentParty):'')};
     _openEmailModal({title:'Send Debit note → '+partyDisplayName,to:toEmail,cc:ccEmail,subject:subject,bodyHtml:bodyHtml,attachments:allAttachments});
   }
 
@@ -47560,6 +47739,7 @@ function openLoadingConfirmEmail(id,tt){
   const subject=['[Loading Confirm] '+routeStr, d.mbl!=='—'?d.mbl:'', d.carrier, etdStr?'ETD '+etdStr:'', r.shipper||r.supplier||''].filter(Boolean).join(' | ');
 
   closeOv('lcOv');
+  window._emlLotNext={id:id,tt:tt,action:'Gửi email Loading Confirm'};
   _openEmailModal({
     title:'Email Loading Confirm → '+(r.shipper||r.supplier||''),
     to:d.toEmail, cc:ccEmail, subject:subject, bodyHtml:bodyHtml, attachments:[]
@@ -47785,6 +47965,7 @@ function openChangeVesselEmail(id,tt){
   const etdStr=r.etd?_fmtDMY(r.etd).replace(/-/g,' '):'';
   const subject=['[Change Vessel Notice] '+routeShort.replace('&rarr;','→'), newVessel, r.shipper||r.supplier||''].filter(Boolean).join(' | ');
   closeOv('cvnOv');
+  window._emlLotNext={id:id,tt:tt,action:'Gửi email Change Vessel Notice'};
   _openEmailModal({title:'Email Change Vessel Notice → '+(r.shipper||r.supplier||''), to:toEmail, cc:ccEmail, subject:subject, bodyHtml:bodyHtml, attachments:[]});
 }
 window.openChangeVesselEmail=openChangeVesselEmail;
@@ -47992,6 +48173,7 @@ function openDelayNoticeEmail(id,tt){
     closing:'We sincerely apologize for any inconvenience this delay may cause. Please do not hesitate to contact us for further assistance.'});
   const subject=['[Delay Notice] '+routeShort.replace('&rarr;','→'), curVessel, r.shipper||r.supplier||''].filter(Boolean).join(' | ');
   closeOv('dnOv');
+  window._emlLotNext={id:id,tt:tt,action:'Gửi email Delay Notice'};
   _openEmailModal({title:'Email Delay Notice → '+(r.shipper||r.supplier||''), to:toEmail, cc:ccEmail, subject:subject, bodyHtml:bodyHtml, attachments:[]});
 }
 window.openDelayNoticeEmail=openDelayNoticeEmail;
@@ -52336,6 +52518,23 @@ function _bkWho(e){
   return (typeof _capName==='function')?_capName(s.split('@')[0]):s.split('@')[0];
 }
 
+// A 3.39: các ô gộp của bảng Booking request
+function _bkJobCell(job,chipsHtml){
+  return '<td><div class="nw mono"><b>'+(_bkE(job)||'<span class="mut">—</span>')+'</b></div><div style="margin-top:3px">'+(chipsHtml||'')+'</div></td>';
+}
+function _bkRouteCell(pol,pod,vessel,voy,carrier){
+  return '<td><div style="font-weight:600">'+_bkE(pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(pod||'')+'</div>'
+    +'<div class="s2" style="margin-top:2px"><b>'+_bkE(vessel)+'</b>'+(voy?(' / '+_bkE(voy)):'')+'</div>'
+    +'<div class="s2" style="color:var(--text-tertiary)">'+(_bkE(carrier)||'<span class="mut">—</span>')+'</div></td>';
+}
+function _bkBkgCell(no,pre){
+  return '<td class="nw mono">'+(_bkE(no)||'<span class="mut">—</span>')
+    +(pre?'<div class="s" style="font-weight:500" title="Pre-booking (REP)">REP: '+_bkE(pre)+'</div>':'')+'</td>';
+}
+function _bkVolCell(volHtml,remark){
+  return '<td><div class="nw">'+volHtml+'</div>'
+    +(remark?'<div class="s2" style="margin-top:2px;max-width:150px;white-space:normal;overflow-wrap:anywhere;color:var(--text-tertiary)" title="'+_bkE(remark)+'">'+_bkE(remark)+'</div>':'')+'</td>';
+}
 // A 3.37: ô gộp Booking Party (trên) / Shipper (dưới)
 function _bkPartyCell(party,shipper){
   return '<td><b>'+(_bkE(party)||'<span class="mut">—</span>')+'</b><div class="s2" style="margin-top:1px">'+(_bkE(shipper)||'<span class="mut">—</span>')+'</div></td>';
@@ -52344,7 +52543,7 @@ function _bkPartyCell(party,shipper){
 function _bkNoteCell(r,canEdit){
   const tip=r.docNoteBy?('Ghi chú bởi '+_bkWho(r.docNoteBy)+(r.docNoteAt?(' · '+_rvFmt(r.docNoteAt)):'')):'';
   if(!canEdit)return '<td style="min-width:130px;max-width:200px;white-space:pre-wrap;overflow-wrap:anywhere" title="'+_bkE(tip)+'">'+(_bkE(r.docNote)||'<span class="mut">—</span>')+'</td>';
-  return '<td onclick="event.stopPropagation()" style="min-width:146px"><textarea class="bk-note-in" rows="2" maxlength="400" id="bkNote_'+r._id+'" placeholder="Lý do chưa lấy được booking..." title="'+_bkE(tip)+'" onchange="_bkSaveNote(\''+r._id+'\',this)" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();this.blur();}">'+_bkE(r.docNote||'')+'</textarea></td>';
+  return '<td onclick="event.stopPropagation()" style="min-width:180px"><textarea class="bk-note-in" rows="2" maxlength="400" id="bkNote_'+r._id+'" placeholder="Lý do chưa lấy được booking..." title="'+_bkE(tip)+'" onchange="_bkSaveNote(\''+r._id+'\',this)" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();this.blur();}">'+_bkE(r.docNote||'')+'</textarea></td>';
 }
 async function _bkSaveNote(id,el){
   const q=(cache.bkreq||[]).find(function(x){return x._id===id;}); if(!q||!el)return;
@@ -52411,17 +52610,18 @@ function _bkTblReq(q,from,to){
   rows.sort(function(a,b){ const pa=(a.kind==='req'&&a.q.pushed)?(a.q.pushedAt||1):0, pb=(b.kind==='req'&&b.q.pushed)?(b.q.pushedAt||1):0; if(pa||pb){ if(pa&&pb)return pb-pa; return pb?1:-1; } const ea=(a.kind==='req'?a.q.etd:a.r.etd)||'9999', eb=(b.kind==='req'?b.q.etd:b.r.etd)||'9999'; if(ea!==eb)return ea>eb?1:-1; const ca=(a.kind==='req'?a.q.createdAt:a.r.createdAt)||0, cb=(b.kind==='req'?b.q.createdAt:b.r.createdAt)||0; return ca-cb; });
   if(!rows.length)return _bkEmpty('Chưa có booking request nào'+(_bkCanCreate()?' — bấm <b>Tạo booking request</b> hoặc vào <b>Vessel tool</b> và bấm nút Booking ở từng chuyến tàu.':'.'),'ti-clock-play');
   const canP=_bkCanProcess();
-  let h='<div class="bk-tw"><table class="bk-tbl"><thead><tr><th>#</th><th>Job ID</th><th>Trạng thái</th><th>Tàu / Chuyến</th><th>ETD</th><th>Route</th><th>Carrier</th><th style="white-space:normal;min-width:96px">Booking Party / Shipper</th><th>Tên hàng</th><th>Booking No</th><th>Pre-booking</th><th>Vol</th><th>Ghi chú</th><th>Tạo bởi</th><th></th></tr></thead><tbody>';
+  let h='<div class="bk-tw"><table class="bk-tbl"><thead><tr><th>#</th><th>Job ID / Trạng thái</th><th>ETD</th><th style="white-space:normal;min-width:110px">Route / Tàu / Carrier</th><th style="white-space:normal;min-width:96px">Booking Party / Shipper</th><th>Tên hàng</th><th style="white-space:normal">Booking No / Pre-booking</th><th style="white-space:normal">Vol / Carrier remark</th><th>Ghi chú</th><th>Tạo bởi</th><th></th></tr></thead><tbody>';
   rows.forEach(function(x,i){
     if(x.kind==='rev'){
       const l=x.r, v=x.rv;
       h+='<tr class="bk-row" onclick="openRevise(\''+l._id+'\',\'xuat\')">'
-        +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+_bkE(l.jobNo||'—')+'</b></td><td><span class="bk-chip" style="background:#FFEDD5;color:#C2410C">Revise</span></td>'
-        +'<td><b>'+_bkE(l.vessel)+'</b><div class="s">'+_bkE(l.voy)+'</div></td><td class="nw">'+_bkFd(l.etd)+'</td>'
-        +'<td class="nw">'+_bkE(l.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(l.pod||'')+'</td>'
-        +'<td>'+_bkE(l.carrier)+'</td>'+_bkPartyCell(l.bookingParty,l.shipper||l.supplier)+'<td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
-        +'<td class="nw mono">'+(_bkE(_bkLotBkNo(l))||'<span class="mut">—</span>')+'</td>'
-        +'<td colspan="3" style="white-space:pre-wrap;overflow-wrap:anywhere;min-width:200px;color:#9A3412;font-weight:600" title="'+_bkE(v.note)+'">'+_bkE(String(v.note||'').length>160?String(v.note).slice(0,160)+'…':v.note)+'<div class="s">'+_rvFmt(v.ts)+'</div></td>'
+        +'<td class="c">'+(i+1)+'</td>'
+        +_bkJobCell(l.jobNo||'—','<span class="bk-chip" style="background:#FFEDD5;color:#C2410C">Revise</span>')
+        +'<td class="nw">'+_bkFd(l.etd)+'</td>'
+        +_bkRouteCell(l.pol,l.pod,l.vessel,l.voy,l.carrier)
+        +_bkPartyCell(l.bookingParty,l.shipper||l.supplier)+'<td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
+        +_bkBkgCell(_bkLotBkNo(l),'')
+        +'<td colspan="2" style="white-space:pre-wrap;overflow-wrap:anywhere;min-width:200px;color:#9A3412;font-weight:600" title="'+_bkE(v.note)+'">'+_bkE(String(v.note||'').length>160?String(v.note).slice(0,160)+'…':v.note)+'<div class="s">'+_rvFmt(v.ts)+'</div></td>'
         +'<td class="s2">'+_bkE(_bkWho(v.by))+'</td>'
         +'<td class="act" onclick="event.stopPropagation()"><button class="btn sm'+(canP?' pri':'')+'" style="'+(canP?'background:#EA580C;border-color:#EA580C':'')+'" onclick="openRevise(\''+l._id+'\',\'xuat\')">'+(canP?'<i class="ti ti-player-play"></i> Xử lý':'<i class="ti ti-eye"></i> Xem')+'</button></td></tr>';
       return;
@@ -52429,27 +52629,27 @@ function _bkTblReq(q,from,to){
     if(x.kind==='req'){
       const r=x.q;
       h+='<tr class="bk-row'+(r.pushed?' bk-push':'')+'" onclick="_bkOpenReq(\''+r._id+'\')">'
-        +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+(_bkE(r.reqNo)||'<span class="mut">—</span>')+'</b></td><td>'+_bkStageChip(r)+_bkPushChip(r)+'</td>'
-        +'<td><b>'+_bkE(r.vessel)+'</b><div class="s">'+_bkE(r.voy)+'</div></td>'
+        +'<td class="c">'+(i+1)+'</td>'
+        +_bkJobCell(r.reqNo||'',_bkStageChip(r)+_bkPushChip(r))
         +'<td class="nw">'+_bkFd(r.etd)+'</td>'
-        +'<td>'+_bkE(r.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(r.route||'')+'</td>'
-        +'<td>'+_bkE(r.carrier)+(r.carrierRemark?'<div class="s" title="'+_bkE(r.carrierRemark)+'">'+_bkE(r.carrierRemark)+'</div>':'')+'</td>'
+        +_bkRouteCell(r.pol,r.route,r.vessel,r.voy,r.carrier)
         +_bkPartyCell(r.bookingParty,r.shipper)+'<td>'+(_bkE(r.tenHang)||'<span class="mut">—</span>')+'</td>'
-        +'<td class="nw mono">'+(_bkE(r.bookingNo)||'<span class="mut">—</span>')+'</td>'
-        +'<td class="nw mono">'+(_bkE(r.preBookingNo)||'<span class="mut">—</span>')+'</td>'
-        +'<td class="nw">'+_bkE(r.vol||1)+' x '+_bkE(r.typeCont||'')+(r.qty>1?'<div class="s">#'+_bkE(r.seq||1)+'/'+_bkE(r.qty)+'</div>':'')+'</td>'
+        +_bkBkgCell(r.bookingNo,r.preBookingNo)
+        +_bkVolCell(_bkE(r.vol||1)+' x '+_bkE(r.typeCont||'')+(r.qty>1?'<div class="s">#'+_bkE(r.seq||1)+'/'+_bkE(r.qty)+'</div>':''),r.carrierRemark)
         +_bkNoteCell(r,canP)
         +'<td class="s2">'+_bkE(_bkWho(r.createdBy))+'</td>'
         +'<td class="act" onclick="event.stopPropagation()">'+_bkPushBtn(r)+'<button class="btn sm'+(canP?' pri':'')+'" onclick="_bkOpenReq(\''+r._id+'\')">'+(canP?'<i class="ti ti-player-play"></i> Xử lý':'<i class="ti ti-eye"></i> Xem')+'</button></td></tr>';
     } else {
       const l=x.r;
       h+='<tr class="bk-row" onclick="_bkOpenLot(\''+l._id+'\')">'
-        +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+_bkE(l.jobNo||'—')+'</b></td><td><span class="bk-chip bkq">Booking request</span><div class="s">lô cũ</div></td>'
-        +'<td><b>'+_bkE(l.vessel)+'</b><div class="s">'+_bkE(l.voy)+'</div></td><td class="nw">'+_bkFd(l.etd)+'</td>'
-        +'<td class="nw">'+_bkE(l.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(l.pod||'')+'</td>'
-        +'<td>'+_bkE(l.carrier)+'</td>'+_bkPartyCell(l.bookingParty,l.shipper||l.supplier)+'<td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
-        +'<td class="nw mono">'+(_bkE(_bkLotBkNo(l))||'<span class="mut">—</span>')+'</td><td class="mut">—</td>'
-        +'<td class="nw">'+_bkE(_bkLotVol(l))+'</td><td class="mut">—</td><td class="s2">'+_bkE(_bkWho(l.createdBy))+'</td>'
+        +'<td class="c">'+(i+1)+'</td>'
+        +_bkJobCell(l.jobNo||'—','<span class="bk-chip bkq">Booking request</span><div class="s">lô cũ</div>')
+        +'<td class="nw">'+_bkFd(l.etd)+'</td>'
+        +_bkRouteCell(l.pol,l.pod,l.vessel,l.voy,l.carrier)
+        +_bkPartyCell(l.bookingParty,l.shipper||l.supplier)+'<td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
+        +_bkBkgCell(_bkLotBkNo(l),'')
+        +_bkVolCell(_bkE(_bkLotVol(l)),'')
+        +'<td class="mut">—</td><td class="s2">'+_bkE(_bkWho(l.createdBy))+'</td>'
         +'<td class="act" onclick="event.stopPropagation()"><button class="btn sm" onclick="_bkOpenLot(\''+l._id+'\')"><i class="ti ti-external-link"></i> Mở lô</button></td></tr>';
     }
   });
@@ -57861,9 +58061,12 @@ function _logPayChange(lotId,tt,label,oldSt,newSt,o){
 }
 window._logPayChange=_logPayChange;
 
+function _logSetFilter(k){ window._logFilter=k||''; try{ const r=(cache[detailTt]||[]).find(function(x){return x._id===detailId;}); if(r)renderDetailPanel(r,detailTt); }catch(e){} }
+window._logSetFilter=_logSetFilter;
 async function logLotEvent(lotId, tt, type, action, detail){
   if(!lotId||!tt)return;
   const entry={ts:Date.now(), user:(currentUser&&currentUser.email)||'system', type:type||'update', action:action||'', detail:detail||''};
+  try{ if(!window.__audInt)_AUD.last[tt+'/'+lotId]=entry.ts; }catch(e){}   // log tự động không tính là log riêng
   // Cập nhật cache ngay để tab Lịch sử phản hồi tức thì (không chờ Firestore round-trip)
   const r=cache[tt]&&cache[tt].find(function(x){return x._id===lotId;});
   if(r){
@@ -60756,7 +60959,7 @@ body.ui2 #page-booking .bk-tbl td:last-child{border-radius:0 14px 14px 0}
 body.ui2 #page-booking .bk-tbl tr.bk-row{filter:drop-shadow(0 3px 7px rgba(11,31,75,.08))}
 body.ui2 #page-booking .bk-tbl tr.bk-row:hover td{background:#F4F8FF}
 /* A 3.37: Booking request — ghi chú + Push (đỏ, lên đầu) */
-.bk-note-in{width:136px;min-height:36px;font-size:11.5px;line-height:1.3;resize:vertical;border:1px solid var(--border-light);border-radius:7px;padding:4px 7px;font-family:inherit;background:#fff;color:var(--text-primary)}
+.bk-note-in{width:170px;min-height:36px;font-size:11.5px;line-height:1.3;resize:vertical;border:1px solid var(--border-light);border-radius:7px;padding:4px 7px;font-family:inherit;background:#fff;color:var(--text-primary)}
 .bk-note-in:focus{outline:2px solid rgba(37,99,235,.35);border-color:#2563EB}
 .bk-chip.bk-pushchip{background:#DC2626;color:#fff}
 .bk-chip.bk-pushchip .ti{font-size:11px;vertical-align:-1px}
