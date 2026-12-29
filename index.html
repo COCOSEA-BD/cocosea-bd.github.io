@@ -2249,7 +2249,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.36';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.37';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -52335,6 +52335,54 @@ function _bkWho(e){
   try{ const n=(typeof _picShortName==='function')?_picShortName(s):''; if(n)return n; }catch(x){}
   return (typeof _capName==='function')?_capName(s.split('@')[0]):s.split('@')[0];
 }
+
+// A 3.37: ô gộp Booking Party (trên) / Shipper (dưới)
+function _bkPartyCell(party,shipper){
+  return '<td><b>'+(_bkE(party)||'<span class="mut">—</span>')+'</b><div class="s2" style="margin-top:1px">'+(_bkE(shipper)||'<span class="mut">—</span>')+'</div></td>';
+}
+// A 3.37: Ghi chú (Doc/Cus note lý do chưa lấy được booking) — lưu ở booking_requests.docNote
+function _bkNoteCell(r,canEdit){
+  const tip=r.docNoteBy?('Ghi chú bởi '+_bkWho(r.docNoteBy)+(r.docNoteAt?(' · '+_rvFmt(r.docNoteAt)):'')):'';
+  if(!canEdit)return '<td style="min-width:130px;max-width:200px;white-space:pre-wrap;overflow-wrap:anywhere" title="'+_bkE(tip)+'">'+(_bkE(r.docNote)||'<span class="mut">—</span>')+'</td>';
+  return '<td onclick="event.stopPropagation()" style="min-width:146px"><textarea class="bk-note-in" rows="2" maxlength="400" id="bkNote_'+r._id+'" placeholder="Lý do chưa lấy được booking..." title="'+_bkE(tip)+'" onchange="_bkSaveNote(\''+r._id+'\',this)" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();this.blur();}">'+_bkE(r.docNote||'')+'</textarea></td>';
+}
+async function _bkSaveNote(id,el){
+  const q=(cache.bkreq||[]).find(function(x){return x._id===id;}); if(!q||!el)return;
+  const v=String(el.value||'').trim();
+  if(v===String(q.docNote||'').trim())return;
+  try{
+    await fsSet('booking_requests',id,{docNote:v,docNoteBy:(currentUser&&currentUser.email)||'',docNoteAt:Date.now()});
+    toast(v?'Đã lưu ghi chú':'Đã xóa ghi chú');
+  }catch(e){
+    toast('Lỗi lưu ghi chú: '+(/permission/i.test(e.message)?'không có quyền ghi request này':e.message),'error');
+    el.value=q.docNote||'';
+  }
+}
+// A 3.37: Push — đẩy request lên đầu bảng + tô đỏ để Doc/Cus ưu tiên lấy booking
+function _bkCanPush(){ return _bkCanProcess()||can('editLot'); }
+function _bkPushChip(r){
+  if(!r.pushed)return '';
+  const tip='Push bởi '+_bkWho(r.pushedBy)+(r.pushedAt?(' lúc '+_rvFmt(r.pushedAt)):'');
+  return '<div style="margin-top:3px"><span class="bk-chip bk-pushchip" title="'+_bkE(tip)+'"><i class="ti ti-flame"></i> PUSH</span></div>';
+}
+function _bkPushBtn(r){
+  if(!_bkCanPush())return '';
+  return r.pushed
+    ?'<button class="btn sm bk-pushbtn on" onclick="_bkPush(\''+r._id+'\')" title="Đang push — bấm để bỏ push"><i class="ti ti-flame"></i> Push</button>'
+    :'<button class="btn sm bk-pushbtn" onclick="_bkPush(\''+r._id+'\')" title="Push: đẩy lên đầu danh sách và tô đỏ để Doc/Cus ưu tiên lấy booking"><i class="ti ti-flame"></i> Push</button>';
+}
+async function _bkPush(id){
+  const q=(cache.bkreq||[]).find(function(x){return x._id===id;}); if(!q)return;
+  if(!_bkCanPush()){toast('Bạn không có quyền push request','error');return;}
+  const on=!q.pushed;
+  try{
+    await fsSet('booking_requests',id,{pushed:on,pushedAt:on?Date.now():0,pushedBy:on?((currentUser&&currentUser.email)||''):''});
+    toast(on?'Đã push — request lên đầu danh sách':'Đã bỏ push');
+  }catch(e){
+    toast('Lỗi push: '+(/permission/i.test(e.message)?'không có quyền ghi request này':e.message),'error');
+  }
+}
+window._bkSaveNote=_bkSaveNote; window._bkPush=_bkPush;
 function _bkStageChip(q){
   if(q.stage==='booking')return '<span class="bk-chip bkq">Booking request</span>';
   return '<span class="bk-chip rq">Chưa lấy booking</span>';
@@ -52353,17 +52401,17 @@ function _bkTblReq(q,from,to){
       const r=x.q;
       if(chip&&r.stage!==chip)return false;
       if(!_bkInRange(r.etd,from,to))return false;
-      return _bkMatch([r.reqNo,r.vessel,r.voy,r.route,r.carrier,r.bookingParty,r.shipper,r.tenHang,r.bookingNo,r.preBookingNo,r.carrierRemark,r.createdBy].join(' '),q);
+      return _bkMatch([r.reqNo,r.vessel,r.voy,r.route,r.carrier,r.bookingParty,r.shipper,r.tenHang,r.bookingNo,r.preBookingNo,r.carrierRemark,r.docNote,r.createdBy,_bkWho(r.createdBy)].join(' '),q);
     }
     const l=x.r;
     if(chip&&chip!=='booking')return false;
     if(!_bkInRange(l.etd,from,to))return false;
     return _bkMatch([l.vessel,l.voy,l.pod,l.carrier,l.bookingParty,l.shipper,l.tenHang,_bkLotBkNo(l),l.jobNo].join(' '),q);
   });
-  rows.sort(function(a,b){ const ea=(a.kind==='req'?a.q.etd:a.r.etd)||'9999', eb=(b.kind==='req'?b.q.etd:b.r.etd)||'9999'; if(ea!==eb)return ea>eb?1:-1; const ca=(a.kind==='req'?a.q.createdAt:a.r.createdAt)||0, cb=(b.kind==='req'?b.q.createdAt:b.r.createdAt)||0; return ca-cb; });
+  rows.sort(function(a,b){ const pa=(a.kind==='req'&&a.q.pushed)?(a.q.pushedAt||1):0, pb=(b.kind==='req'&&b.q.pushed)?(b.q.pushedAt||1):0; if(pa||pb){ if(pa&&pb)return pb-pa; return pb?1:-1; } const ea=(a.kind==='req'?a.q.etd:a.r.etd)||'9999', eb=(b.kind==='req'?b.q.etd:b.r.etd)||'9999'; if(ea!==eb)return ea>eb?1:-1; const ca=(a.kind==='req'?a.q.createdAt:a.r.createdAt)||0, cb=(b.kind==='req'?b.q.createdAt:b.r.createdAt)||0; return ca-cb; });
   if(!rows.length)return _bkEmpty('Chưa có booking request nào'+(_bkCanCreate()?' — bấm <b>Tạo booking request</b> hoặc vào <b>Vessel tool</b> và bấm nút Booking ở từng chuyến tàu.':'.'),'ti-clock-play');
   const canP=_bkCanProcess();
-  let h='<div class="bk-tw"><table class="bk-tbl"><thead><tr><th>#</th><th>Job ID</th><th>Trạng thái</th><th>Tàu / Chuyến</th><th>ETD</th><th>Route</th><th>Carrier</th><th>Booking Party</th><th>Shipper</th><th>Tên hàng</th><th>Booking No</th><th>Pre-booking</th><th>Vol</th><th>Tạo bởi</th><th></th></tr></thead><tbody>';
+  let h='<div class="bk-tw"><table class="bk-tbl"><thead><tr><th>#</th><th>Job ID</th><th>Trạng thái</th><th>Tàu / Chuyến</th><th>ETD</th><th>Route</th><th>Carrier</th><th style="white-space:normal;min-width:96px">Booking Party / Shipper</th><th>Tên hàng</th><th>Booking No</th><th>Pre-booking</th><th>Vol</th><th>Ghi chú</th><th>Tạo bởi</th><th></th></tr></thead><tbody>';
   rows.forEach(function(x,i){
     if(x.kind==='rev'){
       const l=x.r, v=x.rv;
@@ -52371,36 +52419,37 @@ function _bkTblReq(q,from,to){
         +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+_bkE(l.jobNo||'—')+'</b></td><td><span class="bk-chip" style="background:#FFEDD5;color:#C2410C">Revise</span></td>'
         +'<td><b>'+_bkE(l.vessel)+'</b><div class="s">'+_bkE(l.voy)+'</div></td><td class="nw">'+_bkFd(l.etd)+'</td>'
         +'<td class="nw">'+_bkE(l.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(l.pod||'')+'</td>'
-        +'<td>'+_bkE(l.carrier)+'</td><td>'+_bkE(l.bookingParty)+'</td><td>'+_bkE(l.shipper||l.supplier)+'</td><td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
+        +'<td>'+_bkE(l.carrier)+'</td>'+_bkPartyCell(l.bookingParty,l.shipper||l.supplier)+'<td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(_bkLotBkNo(l))||'<span class="mut">—</span>')+'</td>'
-        +'<td colspan="2" style="white-space:pre-wrap;overflow-wrap:anywhere;min-width:200px;color:#9A3412;font-weight:600" title="'+_bkE(v.note)+'">'+_bkE(String(v.note||'').length>160?String(v.note).slice(0,160)+'…':v.note)+'<div class="s">'+_rvFmt(v.ts)+'</div></td>'
+        +'<td colspan="3" style="white-space:pre-wrap;overflow-wrap:anywhere;min-width:200px;color:#9A3412;font-weight:600" title="'+_bkE(v.note)+'">'+_bkE(String(v.note||'').length>160?String(v.note).slice(0,160)+'…':v.note)+'<div class="s">'+_rvFmt(v.ts)+'</div></td>'
         +'<td class="s2">'+_bkE(_bkWho(v.by))+'</td>'
         +'<td class="act" onclick="event.stopPropagation()"><button class="btn sm'+(canP?' pri':'')+'" style="'+(canP?'background:#EA580C;border-color:#EA580C':'')+'" onclick="openRevise(\''+l._id+'\',\'xuat\')">'+(canP?'<i class="ti ti-player-play"></i> Xử lý':'<i class="ti ti-eye"></i> Xem')+'</button></td></tr>';
       return;
     }
     if(x.kind==='req'){
       const r=x.q;
-      h+='<tr class="bk-row" onclick="_bkOpenReq(\''+r._id+'\')">'
-        +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+(_bkE(r.reqNo)||'<span class="mut">—</span>')+'</b></td><td>'+_bkStageChip(r)+'</td>'
+      h+='<tr class="bk-row'+(r.pushed?' bk-push':'')+'" onclick="_bkOpenReq(\''+r._id+'\')">'
+        +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+(_bkE(r.reqNo)||'<span class="mut">—</span>')+'</b></td><td>'+_bkStageChip(r)+_bkPushChip(r)+'</td>'
         +'<td><b>'+_bkE(r.vessel)+'</b><div class="s">'+_bkE(r.voy)+'</div></td>'
         +'<td class="nw">'+_bkFd(r.etd)+'</td>'
-        +'<td class="nw">'+_bkE(r.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(r.route||'')+'</td>'
+        +'<td>'+_bkE(r.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(r.route||'')+'</td>'
         +'<td>'+_bkE(r.carrier)+(r.carrierRemark?'<div class="s" title="'+_bkE(r.carrierRemark)+'">'+_bkE(r.carrierRemark)+'</div>':'')+'</td>'
-        +'<td>'+_bkE(r.bookingParty)+'</td><td>'+_bkE(r.shipper)+'</td><td>'+(_bkE(r.tenHang)||'<span class="mut">—</span>')+'</td>'
+        +_bkPartyCell(r.bookingParty,r.shipper)+'<td>'+(_bkE(r.tenHang)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(r.bookingNo)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(r.preBookingNo)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw">'+_bkE(r.vol||1)+' x '+_bkE(r.typeCont||'')+(r.qty>1?'<div class="s">#'+_bkE(r.seq||1)+'/'+_bkE(r.qty)+'</div>':'')+'</td>'
+        +_bkNoteCell(r,canP)
         +'<td class="s2">'+_bkE(_bkWho(r.createdBy))+'</td>'
-        +'<td class="act" onclick="event.stopPropagation()"><button class="btn sm'+(canP?' pri':'')+'" onclick="_bkOpenReq(\''+r._id+'\')">'+(canP?'<i class="ti ti-player-play"></i> Xử lý':'<i class="ti ti-eye"></i> Xem')+'</button></td></tr>';
+        +'<td class="act" onclick="event.stopPropagation()">'+_bkPushBtn(r)+'<button class="btn sm'+(canP?' pri':'')+'" onclick="_bkOpenReq(\''+r._id+'\')">'+(canP?'<i class="ti ti-player-play"></i> Xử lý':'<i class="ti ti-eye"></i> Xem')+'</button></td></tr>';
     } else {
       const l=x.r;
       h+='<tr class="bk-row" onclick="_bkOpenLot(\''+l._id+'\')">'
         +'<td class="c">'+(i+1)+'</td><td class="nw mono"><b>'+_bkE(l.jobNo||'—')+'</b></td><td><span class="bk-chip bkq">Booking request</span><div class="s">lô cũ</div></td>'
         +'<td><b>'+_bkE(l.vessel)+'</b><div class="s">'+_bkE(l.voy)+'</div></td><td class="nw">'+_bkFd(l.etd)+'</td>'
         +'<td class="nw">'+_bkE(l.pol||'')+' <i class="ti ti-arrow-right"></i> '+_bkE(l.pod||'')+'</td>'
-        +'<td>'+_bkE(l.carrier)+'</td><td>'+_bkE(l.bookingParty)+'</td><td>'+_bkE(l.shipper||l.supplier)+'</td><td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
+        +'<td>'+_bkE(l.carrier)+'</td>'+_bkPartyCell(l.bookingParty,l.shipper||l.supplier)+'<td>'+(_bkE(l.tenHang)||'<span class="mut">—</span>')+'</td>'
         +'<td class="nw mono">'+(_bkE(_bkLotBkNo(l))||'<span class="mut">—</span>')+'</td><td class="mut">—</td>'
-        +'<td class="nw">'+_bkE(_bkLotVol(l))+'</td><td class="s2">'+_bkE(_bkWho(l.createdBy))+'</td>'
+        +'<td class="nw">'+_bkE(_bkLotVol(l))+'</td><td class="mut">—</td><td class="s2">'+_bkE(_bkWho(l.createdBy))+'</td>'
         +'<td class="act" onclick="event.stopPropagation()"><button class="btn sm" onclick="_bkOpenLot(\''+l._id+'\')"><i class="ti ti-external-link"></i> Mở lô</button></td></tr>';
     }
   });
@@ -52970,7 +53019,7 @@ window._bkUpdateBadge=_bkUpdateBadge;
 function _bkOnData(){
   _bkUpdateBadge();
   try{_bkBackfillReqNo();}catch(e){}
-  if(currentTab==='booking'){ clearTimeout(window._bkRT); window._bkRT=setTimeout(function(){ if(!g('bkOv')||!g('bkOv').classList.contains('open')){ const q=g('bkQ'); const keep=q&&document.activeElement===q; if(window._bkTab==='confirm'){_bkCfRender();}else if(keep){_bkRenderTable();}else renderBookingList(); } },80); }
+  if(currentTab==='booking'){ clearTimeout(window._bkRT); window._bkRT=setTimeout(function(){ const _ae=document.activeElement; if(_ae&&_ae.classList&&_ae.classList.contains('bk-note-in'))return; if(!g('bkOv')||!g('bkOv').classList.contains('open')){ const q=g('bkQ'); const keep=q&&document.activeElement===q; if(window._bkTab==='confirm'){_bkCfRender();}else if(keep){_bkRenderTable();}else renderBookingList(); } },80); }
 }
 window._bkOnData=_bkOnData;
 
@@ -60706,6 +60755,21 @@ body.ui2 #page-booking .bk-tbl td:first-child{border-radius:14px 0 0 14px}
 body.ui2 #page-booking .bk-tbl td:last-child{border-radius:0 14px 14px 0}
 body.ui2 #page-booking .bk-tbl tr.bk-row{filter:drop-shadow(0 3px 7px rgba(11,31,75,.08))}
 body.ui2 #page-booking .bk-tbl tr.bk-row:hover td{background:#F4F8FF}
+/* A 3.37: Booking request — ghi chú + Push (đỏ, lên đầu) */
+.bk-note-in{width:136px;min-height:36px;font-size:11.5px;line-height:1.3;resize:vertical;border:1px solid var(--border-light);border-radius:7px;padding:4px 7px;font-family:inherit;background:#fff;color:var(--text-primary)}
+.bk-note-in:focus{outline:2px solid rgba(37,99,235,.35);border-color:#2563EB}
+.bk-chip.bk-pushchip{background:#DC2626;color:#fff}
+.bk-chip.bk-pushchip .ti{font-size:11px;vertical-align:-1px}
+.bk-pushbtn{color:#DC2626;border-color:#FCA5A5}
+.bk-pushbtn.on{background:#DC2626!important;border-color:#DC2626!important;color:#fff!important}
+.bk-tbl tr.bk-push td{background:#FEE2E2}
+.bk-tbl tr.bk-push td b,.bk-tbl tr.bk-push td.mono{color:#B91C1C}
+.bk-tbl tr.bk-push td:first-child{box-shadow:inset 4px 0 0 #DC2626}
+body.ui2 #page-booking .bk-tbl tr.bk-push td{background:#FEE2E2}
+body.ui2 #page-booking .bk-tbl tr.bk-push:hover td{background:#FECACA}
+body.ui2 #page-booking .bk-tw{overflow-x:auto}
+body.ui2 #page-booking .bk-tbl td{padding-left:6px;padding-right:6px}
+body.ui2 #page-booking .bk-tbl thead th{padding-left:6px;padding-right:6px}
 body.ui2 #page-booking .bk-empty{border:0!important;border-radius:22px;background:#fff;box-shadow:0 10px 28px rgba(11,31,75,.08)}
 /* Sale Support: thẻ công cụ */
 body.ui2 #page-salesupport>div:nth-child(3){gap:16px!important;margin-top:4px}
