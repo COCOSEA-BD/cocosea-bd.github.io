@@ -1856,6 +1856,7 @@ window._svcShippingCostRank=_svcShippingCostRank;
 // Sắp xếp 1 danh sách dịch vụ (mỗi phần tử có .code/.name — SVCS hoặc revenueRows của Costing đều
 // khớp shape này): nhóm Shipping cost lên đầu đúng thứ tự OCF→THC→Bil→MNF→SEL→TLX, phần Local Service
 // còn lại giữ nguyên thứ tự tương đối gốc, xếp sau (sort ổn định — không đổi thứ tự trong cùng nhóm).
+// A 3.41: Unlock Fill giá → lô về Confirm; tab Invoice chỉ thao tác khi Fill giá đã Lock; chấm hành trình ở cột Route (Shipment List); Dashboard Kế toán: Cần xử lý ngay = lô chưa thanh toán; Release Standby: email Duyệt lệnh; nút Loading confirm ở trang chi tiết; Shipment List: bỏ thẻ Lịch + Ghi chú, 2 nút xếp dọc
 // A 3.40: Fill giá — thứ tự: Invoice = Yes → No → Waived; trong mỗi loại xếp theo nhóm dịch vụ (Shipping → Chứng từ → Vận hành), rồi thứ tự gốc
 function _fpInvRank(v){ v=v||'Yes'; return v==='Waived'?2:(v==='No'?1:0); }
 function _fpSortSvcs(list,invOf){
@@ -2274,7 +2275,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.40';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.41';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -5267,6 +5268,21 @@ function _wsTodoBodyHTML(tt){
     return '<div class="ws-td-empty">Không tải được To do list</div>';
   }
 }
+// A 3.41: tiến độ hành trình tàu — 0 chưa chạy (đầu) · 1 đã chạy (giữa) · 2 đã cập, hôm nay ≥ ETA (cuối) · -1 chưa có ngày
+function _routeProg(r){
+  const today=_wsTodoToday(), etd=String(r.etd||'').slice(0,10), eta=String(r.eta||'').slice(0,10);
+  if(!etd&&!eta)return -1;
+  if(eta&&today>=eta)return 2;
+  if(etd&&today>=etd)return 1;
+  return 0;
+}
+function _routeTrackHtml(r){
+  const n=_routeProg(r);
+  if(n<0)return '<span class="rt-track rt-p-1" title="Chưa có ETD/ETA"></span>';
+  const tip=n===0?('Tàu chưa chạy'+(r.etd?' — ETD '+fmtDMY(r.etd):'')):(n===1?('Tàu đã chạy'+(r.eta?' — dự kiến cập '+fmtDMY(r.eta):'')):('Tàu đã cập'+(r.eta?' — ETA '+fmtDMY(r.eta):'')));
+  return '<span class="rt-track rt-p'+n+'" title="'+tip+'"><i class="rt-fill"></i><i class="rt-dot"></i></span>';
+}
+window._routeProg=_routeProg; window._routeTrackHtml=_routeTrackHtml;
 function _wsTodoCardHTML(tt){
   return '<div class="ws-side-card ws-todo" id="wsTodo_'+tt+'">'
     +'<div class="ws-side-hdr"><i class="ti ti-checklist" style="color:var(--warning)"></i> To do list<span class="ws-side-link" onclick="_wsTodoRender(\''+tt+'\')" title="Tải lại"><i class="ti ti-refresh"></i></span></div>'
@@ -5293,11 +5309,11 @@ function _wsSidebarHTML(tt){
   <div class="ws-side">
 
     <div class="ws-cta-row">
-      <button class="ws-cta-btn ws-cta-ghost" onclick="openBulkLot('${tt}')" ${can('addLot')?'':'disabled'}>
-        <i class="ti ti-stack-2"></i><span class="ws-cta-txt">Thêm hàng loạt</span>
-      </button>
       <button class="ws-cta-btn ws-cta-solid" onclick="openLot(null,'${tt}')" ${can('addLot')?'':'disabled'}>
         <i class="ti ti-rubber-stamp"></i><span class="ws-cta-txt">Thêm lô hàng</span>
+      </button>
+      <button class="ws-cta-btn ws-cta-ghost" onclick="openBulkLot('${tt}')" ${can('addLot')?'':'disabled'}>
+        <i class="ti ti-stack-2"></i><span class="ws-cta-txt">Thêm hàng loạt</span>
       </button>
     </div>
 
@@ -5306,23 +5322,6 @@ function _wsSidebarHTML(tt){
     <!-- Giữ id cũ (ẩn) để computeShipmentKpis()/renderVstWarning() không lỗi -->
     <div style="display:none"><span id="kpiTotal_${tt}"></span><span id="kpiPending_${tt}"></span><div id="kpiVst_${tt}"></div><div id="vstWarnBar_${tt}"></div></div>
 
-    <div class="ws-side-card ws-coll${window._wsExpand&&window._wsExpand.cal?' open':''}" data-k="cal">
-      <div class="ws-side-hdr ws-coll-hdr" onclick="_wsCollToggle(this,event)"><i class="ti ti-calendar"></i> Lịch &amp; tàu sắp chạy<span class="ws-side-link" onclick="goTab('notes')">Xem tất cả</span><button type="button" class="ws-coll-btn" title="Mở rộng / thu gọn"><i class="ti ti-chevron-down"></i></button></div>
-      <div class="ws-coll-body">
-      <div class="ws-cal">
-        <div class="kpi-cal-grid" style="margin-bottom:3px">${CAL_DOW.map(function(d){return '<div class="kpi-cal-dow">'+d+'</div>';}).join('')}</div>
-        <div class="kpi-cal-grid">${_homeMiniCalendarCells()}</div>
-      </div>
-      <div style="margin-top:10px;border-top:1px solid var(--border-light);padding-top:8px">
-        <div style="font-size:9.5px;font-weight:700;color:var(--text-tertiary);text-transform:uppercase;margin-bottom:5px">Tàu sắp tới</div>
-        ${vessels.length?vessels.map(function(v){
-          return '<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:3px"><span style="color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><i class="ti ti-anchor" style="color:var(--blue);margin-right:3px"></i>'+v.vessel+(v.voy?' V.'+v.voy:'')+'</span><span style="color:var(--text-tertiary);white-space:nowrap;margin-left:6px">'+v.date.split('-').reverse().slice(0,2).join('/')+'</span></div>';
-        }).join(''):'<div style="font-size:11px;color:var(--text-tertiary)">Chưa có tàu ETD sắp tới.</div>'}
-      </div>
-      </div>
-    </div>
-
-    ${_wsNotesCardHTML()}
 
   </div>`;
 }
@@ -5881,7 +5880,7 @@ function renderLotTable(tt,S){ S=S||tt;
           return`<td style="white-space:nowrap;text-align:center">`
             +(hasRoute?`<div style="display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px">`
               +`<span style="font-weight:700;color:var(--text-primary)">${r.pol||'—'}</span>`
-              +`<span style="flex:0 0 22px;height:1px;background-image:linear-gradient(90deg,var(--text-tertiary) 45%,transparent 0);background-size:4px 1px;background-repeat:repeat-x"></span>`
+              +_routeTrackHtml(r)
               +`<span style="font-weight:700;color:var(--text-primary)">${r.pod||'—'}</span>`
             +`</div>`:'')
             +(hasVessel?`<div style="margin-top:${hasRoute?'3px':'0'};text-align:center"><button onclick="_openVesselFromLot('${(r.vessel||'').replace(/'/g,"\\'")}','${(r.voy||'').replace(/'/g,"\\'")}','${r.etd||''}')" style="color:var(--blue);background:none;border:none;cursor:pointer;padding:0;font-size:11.5px;font-weight:600" title="Mở Vessel Tool">${r.vessel}</button>${r.voy?` <span style="font-size:11px;color:var(--text-secondary)">V.${r.voy}</span>`:''}</div>`:'')
@@ -6952,6 +6951,10 @@ function renderDetailPanel(r,tt){
           return`<span class="bdg ${allSent?'bdg-g':(sentN>0?'bdg-a':'bdg-r')}" style="font-weight:700">${sentN}/${keys.length} đã gửi</span>`;
         })()}
       </div>
+      <div class="detail-vst-toggle" id="detailLoadingBtn" style="cursor:pointer" onclick="showLoadingConfirm('${r._id}','${tt}')" title="Loading Confirm — Thông báo hàng lên tàu (EN + VI) + Email">
+        <i class="ti ti-circle-check" style="font-size:15px;color:#059669"></i>
+        <span>Loading confirm</span>
+      </div>
       ${(r.jobNo||'').toUpperCase().startsWith('XK')?(function(){
         const _bst=_billStatusInfo(r);
         return `<div class="detail-vst-toggle" id="detailBillBtn" style="cursor:pointer" onclick="openBillStatusPopup('${r._id}','${tt}')" title="Bấm để đổi trạng thái Bill (Hold Bill / Released Telex)">
@@ -7821,6 +7824,7 @@ bodyHtml=(_fxIsNewLot(r)?_fxInvBoxHtml(r):('<div style="display:flex;align-items
   <div class="detail-body">${_saleLotBannerHtml(r)}${bodyHtml}</div>`;
 
   if(detailTab==='svc') setTimeout(_svcGroupAttach,0);   // A 3.33: chia nhóm dịch vụ
+  if(detailTab==='invoice') _invApplyFpGate(r);          // A 3.41: Invoice chỉ thao tác khi Fill giá đã Lock
   // After render, update fp total if on price tab
   if(detailTab==='price'){
     setTimeout(updDetailFpTotal, 50);
@@ -8423,6 +8427,7 @@ async function saveInvoiceSettings(){
   // đang xem sau đó — cùng loại lỗi đã phát hiện và sửa ở saveDetailSvc()/savePayStatusDetail().
   const _ivTt=detailTt, _ivId=detailId;
   const r=cache[_ivTt].find(x=>x._id===_ivId)||{};
+  if(!r.priceLocked){toast('Fill giá chưa khóa — Lock ở tab Fill giá trước khi lưu Invoice','error');return;}   // A 3.41
   const svcs=JSON.parse(JSON.stringify(r.svcs||{}));
   // Giới hạn phạm vi đọc DOM CHỈ trong container chi tiết lô hàng đang hiển thị.
   const _dc=_getDetailContainer();
@@ -10034,6 +10039,22 @@ function _fpApplyLock(){
   wrap.style.opacity='.65'; wrap.style.pointerEvents='none';
 }
 window._fpApplyLock=_fpApplyLock;
+// A 3.41: tab Invoice chỉ thao tác được khi tab Fill giá đã Lock — chưa Lock thì xem được nhưng mọi ô/nút bị vô hiệu + banner hướng dẫn
+function _invApplyFpGate(r){
+  try{
+    if(!r||r.priceLocked)return;
+    const dc=(typeof _getDetailContainer==='function')?_getDetailContainer():null;
+    const body=(dc||document).querySelector('.detail-body'); if(!body||body.querySelector('.inv-gate'))return;
+    if(body.querySelector('.access-denied,.empty-state'))return;
+    body.querySelectorAll('input,select,textarea,button').forEach(function(el){ el.disabled=true; });
+    body.classList.add('inv-gated');
+    const b=document.createElement('div'); b.className='inv-gate';
+    b.innerHTML='<i class="ti ti-lock"></i><div><b>Fill giá chưa khóa</b><span>Tab Invoice chỉ thao tác được sau khi Lock ở tab Fill giá.</span></div>'
+      +'<button type="button" class="btn sm pri" onclick="switchDetailTab(\'price\')"><i class="ti ti-arrow-right"></i> Đi tới Fill giá</button>';
+    body.insertBefore(b,body.firstChild);
+  }catch(e){ console.warn('inv gate',e); }
+}
+window._invApplyFpGate=_invApplyFpGate;
 
 async function toggleFillPriceLock(id,tt){
   const r=cache[tt].find(function(x){return x._id===id;}); if(!r)return;
@@ -10043,10 +10064,14 @@ async function toggleFillPriceLock(id,tt){
     const payload={priceLocked:newVal,updatedAt:Date.now(),updatedBy:currentUser.email};
     // Chỉ khi LOCK mới chuyển trạng thái lô hàng sang "Đã Fill giá" — mở khóa không tự đổi ngược.
     if(newVal)payload.status='Đã Fill giá';
+    // A 3.41: mở khóa Fill giá → lô quay lại trạng thái Confirm (chỉ khi đang ở Đã Fill giá / Đã Costing)
+    const _revertConfirm=(!newVal&&(r.status==='Đã Fill giá'||r.status==='Đã Costing'));
+    if(_revertConfirm)payload.status='Confirm';
     await fsSet(colName(tt),id,payload);
     r.priceLocked=newVal;
     if(newVal)r.status='Đã Fill giá';
-    toast(newVal?'Đã khóa Fill giá → Trạng thái: Đã Fill giá':'Đã mở khóa Fill giá');
+    if(_revertConfirm)r.status='Confirm';
+    toast(newVal?'Đã khóa Fill giá → Trạng thái: Đã Fill giá':(_revertConfirm?'Đã mở khóa Fill giá → Trạng thái: Confirm':'Đã mở khóa Fill giá'));
     if(detailId===id && detailTt===tt){
       renderDetailPanel(r,tt);
     }
@@ -15487,7 +15512,7 @@ function renderThuChi(){
   // A 2.85: Simple mode — Finance chỉ còn tab VAT Report
   const _grp=window._simpleMode?[['vat']]:[['soquy','congno','refund'],['luong','danhmuc'],['baocao','vat','quyettoan','costing','payreq']];
   if(window._simpleMode&&tcTab!=='vat')tcTab='vat';
-  const _tab=function(t){const on=tcTab===t.k;return '<button type="button" class="fn-tab'+(on?' on':'')+'" onclick="switchTcTab(\''+t.k+'\')"'+(on?' aria-current="page"':'')+'><span class="fn-ic"><i class="ti '+t.icon+'"></i></span><span class="fn-lb">'+t.label+'</span>'+(t.k==='luong'&&window._lvNbHTML?_lvNbHTML():'')+'</button>';};
+  const _tab=function(t){const on=tcTab===t.k;return '<button type="button" class="fn-tab'+(on?' on':'')+'" onclick="switchTcTab(\''+t.k+'\')"'+(on?' aria-current="page"':'')+'><span class="fn-ic"><i class="ti '+t.icon+'"></i></span><span class="fn-lb">'+t.label+'</span>'+(t.k==='luong'&&window._lvNbHTML?_lvNbHTML():'')+(t.k==='payreq'&&window._pqNbHTML?_pqNbHTML():'')+'</button>';};
   const _bar=_grp.map(function(g2){return g2.map(function(k){return _tab(tabs.find(function(t){return t.k===k;}));}).join('');}).join('<span class="fn-sep"></span>');
   const _cur=tabs.find(function(t){return t.k===tcTab;})||tabs[0];
   pg.innerHTML=`
@@ -30388,7 +30413,7 @@ body.xuat-tabmode:not(.xuat-lotmode) .ws-side{max-height:calc(100vh - 130px);ove
    TOÀN đã rút ra qua nhiều lần sửa: KHÔNG box-shadow (gây lệch thị giác giữa 2 nút), hover CHỈ đổi
    filter:brightness (không ảnh hưởng kích thước -> không thể tràn dù container hẹp tới đâu), click
    dùng scale CO NHỎ LẠI (an toàn, không bao giờ tràn). */
-.ws-cta-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.ws-cta-row{display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:8px}
 .ws-cta-btn{position:relative;display:flex;align-items:center;justify-content:center;gap:5px;height:42px;min-width:0;padding:0 6px;border:2px solid rgba(255,255,255,.85);border-radius:9px;cursor:pointer;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#fff;transition:transform .12s ease,filter .12s ease;transform-origin:center}
 .ws-cta-btn::before{content:'';position:absolute;inset:3px;border:1.5px dashed rgba(255,255,255,.55);border-radius:6px;pointer-events:none}
 .ws-cta-btn:disabled{opacity:.5;cursor:not-allowed;filter:grayscale(.3)}
@@ -40065,6 +40090,7 @@ window.exportDebitForParty=exportDebitForParty;
 
 async function saveDnInfo(){
   const _dnTt=detailTt, _dnId=detailId;
+  { const _rr=(cache[_dnTt]||[]).find(function(x){return x._id===_dnId;}); if(_rr&&!_rr.priceLocked){toast('Fill giá chưa khóa — Lock ở tab Fill giá trước khi lưu Invoice','error');return;} }   // A 3.41
   const dnNo=g('dnNoInput')?.value||'';
   const dnStatus=g('dnStatusInput')?.value||'';
   if(!dnNo){toast('Nhập số DN','error');return;}
@@ -52810,24 +52836,29 @@ function _bkAskConfirmMail(id,tries){
   let toCar=cp.email||'';
   if(!toCar&&cp.contacts&&cp.contacts.length)toCar=cp.contacts.map(function(c){return c.email;}).filter(Boolean).join(', ');
   let ov=g('bkMailOv'); if(!ov){ov=document.createElement('div');ov.className='ov';ov.id='bkMailOv';ov.style.zIndex='190';document.body.appendChild(ov);}
-  const row=function(ic,title,who,mail,fn,btn){
+  const row=function(ic,title,who,mail,fn,btn,bks){
+    // bks: danh sách số booking — lô nhiều booking thì mỗi booking 1 nút (mỗi booking duyệt lệnh riêng)
+    const btns=(bks&&bks.length>1)
+      ?'<div style="display:flex;flex-direction:column;gap:4px">'+bks.map(function(b,i){return '<button class="btn pri sm" onclick="'+fn+'(\''+id+'\','+i+')"><i class="ti ti-mail"></i> '+_bkE(b||('Booking '+(i+1)))+'</button>';}).join('')+'</div>'
+      :'<button class="btn pri sm" onclick="'+fn+'(\''+id+'\')"><i class="ti ti-mail"></i> '+btn+'</button>';
     return '<div style="border:1px solid var(--border-light);border-radius:10px;padding:10px 12px;margin-bottom:9px;background:var(--bg-secondary)">'
       +'<div style="display:flex;align-items:center;gap:8px"><i class="ti '+ic+'" style="font-size:18px;color:#103A6F"></i><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:700">'+title+'</div>'
       +'<div style="font-size:11.5px;color:var(--text-secondary);word-break:break-word">'+who+' · '+(mail?_bkE(mail):'<span style="color:#B45309">chưa có email trong CRM — nhập khi gửi</span>')+'</div></div>'
-      +'<button class="btn pri sm" onclick="'+fn+'(\''+id+'\')"><i class="ti ti-mail"></i> '+btn+'</button></div></div>';
+      +btns+'</div></div>';
   };
+  const _bkNos=(l.bookings&&l.bookings.length>1)?l.bookings.map(function(b){return b.bookingNo||'';}):null;
   ov.innerHTML='<div class="modal" style="max-width:480px">'
-    +'<div class="mhdr"><div><div class="mtitle"><i class="ti ti-mail-forward" style="margin-right:6px;color:#103A6F"></i>Gửi email release booking?</div><div class="msub">Booking đã chuyển sang Confirm — lô '+_bkE(l.jobNo||'')+' · '+_bkE(_bkLotBkNo(l)||'')+'</div></div><button class="x" onclick="closeOv(\'bkMailOv\')"><i class="ti ti-x"></i></button></div>'
+    +'<div class="mhdr"><div><div class="mtitle"><i class="ti ti-mail-forward" style="margin-right:6px;color:#103A6F"></i>Gửi email duyệt lệnh / Booking confirm?</div><div class="msub">Booking đã chuyển sang Confirm — lô '+_bkE(l.jobNo||'')+' · '+_bkE(_bkLotBkNo(l)||'')+'</div></div><button class="x" onclick="closeOv(\'bkMailOv\')"><i class="ti ti-x"></i></button></div>'
     +'<div class="mbody" style="padding:14px 20px">'
-      +row('ti-ship','Email release booking','Hãng tàu: <b>'+_bkE(cKey||'—')+'</b>',toCar,'_bkMailRelease','Yes — soạn email')
+      +row('ti-stamp','Email duyệt lệnh cấp rỗng','Hãng tàu: <b>'+_bkE(cKey||'—')+'</b>',toCar,'_bkMailRelease','Yes — soạn email',_bkNos)
       +row('ti-user-check','Email Booking confirm','Khách hàng: <b>'+_bkE(shKey||'—')+'</b>',toCust,'_bkConfirmMailYes','Yes — soạn email')
       +'<div style="font-size:11px;color:var(--text-secondary)">Bấm <b>Yes</b> để mở form email (kèm file booking) kiểm tra rồi gửi. Có thể soạn cả hai email — đóng email xong sẽ quay lại hộp này.</div>'
     +'</div>'
     +'<div class="mftr" style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" onclick="closeOv(\'bkMailOv\')">No — không gửi</button></div></div>';
   openOv('bkMailOv');
 }
-function _bkMailRelease(id){
-  try{ sendBookingRequestEmail(id,'xuat'); }catch(e){ toast('Không mở được email: '+e.message,'error'); }
+function _bkMailRelease(id,idx){   // A 3.41: email Duyệt lệnh cấp rỗng (theo từng booking) thay cho email release booking
+  try{ sendEmptyReleaseEmail(id,'xuat',idx||0); }catch(e){ toast('Không mở được email: '+e.message,'error'); }
 }
 function _bkConfirmMailYes(id){
   try{ openBookingEmail(id,'xuat'); }catch(e){ toast('Không mở được email: '+e.message,'error'); }
@@ -59396,7 +59427,23 @@ function _pqRenderDetail(){
   const m=ov.querySelector('.modal'); if(m&&keep)m.scrollTop=keep;
 }
 
+// A 3.41: số lệnh thanh toán CHƯA thanh toán xong (chưa TT + thanh toán một phần) — hiện sau tên tab Payment Request
+function _pqUnpaidCount(){
+  try{ return _pqEntries().filter(function(e){return e.st==='unpaid'||e.st==='part';}).length; }catch(e){ return 0; }
+}
+function _pqNbHTML(){
+  const n=_pqUnpaidCount();
+  return '<span class="pq-nb" title="Số lệnh thanh toán chưa thanh toán xong" style="'+(n?'':'display:none;')+'margin-left:3px;min-width:16px;height:16px;padding:0 5px;border-radius:9px;background:#EF4444;color:#fff;font-size:10px;font-weight:800;line-height:16px;text-align:center;box-sizing:border-box">'+(n>99?'99+':(n||''))+'</span>';
+}
+function _pqNbUpdate(){
+  const el=document.querySelector('.fn-tab .pq-nb'); if(!el)return;
+  const n=_pqUnpaidCount();
+  el.textContent=n>99?'99+':(n||''); el.style.display=n?'':'none';
+}
+window._pqNbHTML=_pqNbHTML; window._pqNbUpdate=_pqNbUpdate; window._pqUnpaidCount=_pqUnpaidCount;
+if(!window._pqNbTimer)window._pqNbTimer=setInterval(function(){ try{_pqNbUpdate();}catch(e){} },4000);
 function _pqSyncViews(){
+  try{ _pqNbUpdate(); }catch(e){}
   try{ if(typeof currentTab!=='undefined'&&currentTab==='thu-chi')renderTcBody(); }catch(e){}
   try{ if(g('pqDetailOv')&&g('pqDetailOv').classList.contains('open'))_pqRenderDetail(); }catch(e){}
 }
@@ -59404,6 +59451,7 @@ let _pqDataT=null;
 function _pqOnData(){
   clearTimeout(_pqDataT);
   _pqDataT=setTimeout(function(){
+    try{ _pqNbUpdate(); }catch(e){}
     try{ if(typeof currentTab!=='undefined'&&currentTab==='thu-chi'&&tcTab==='payreq')renderTcBody(); }catch(e){}
     try{ if(g('pqDetailOv')&&g('pqDetailOv').classList.contains('open'))_pqRenderDetail(); }catch(e){}
   },200);
@@ -61001,6 +61049,22 @@ body.ui2 #page-booking .bk-tw{overflow-x:auto}
 .bk-tbl.bk-ctr .bk-by{margin-top:5px;font-size:10.5px;color:var(--text-tertiary);white-space:nowrap}
 .bk-tbl.bk-ctr .bk-by .ti{font-size:11px;vertical-align:-1px}
 .bk-tbl.bk-ctr .bk-note-in{text-align:left}
+/* A 3.41: chấm hành trình ở cột Route */
+.rt-track{position:relative;flex:0 0 46px;width:46px;height:12px;display:inline-block}
+.rt-track::before{content:'';position:absolute;left:0;right:0;top:50%;border-top:1.5px dashed var(--text-tertiary);opacity:.7;transform:translateY(-50%)}
+.rt-fill{position:absolute;left:0;top:50%;height:0;border-top:2px solid currentColor;transform:translateY(-50%);width:0}
+.rt-dot{position:absolute;top:50%;width:10px;height:10px;border-radius:50%;background:currentColor;box-shadow:0 0 0 2.5px var(--bg-primary,#fff),0 0 0 3.5px currentColor;transform:translate(-50%,-50%)}
+.rt-p0{color:#F59E0B}.rt-p0 .rt-dot{left:5px}.rt-p0 .rt-fill{width:0}
+.rt-p1{color:#2563EB}.rt-p1 .rt-dot{left:50%}.rt-p1 .rt-fill{width:50%}
+.rt-p2{color:#16A34A}.rt-p2 .rt-dot{left:calc(100% - 5px)}.rt-p2 .rt-fill{width:100%}
+.rt-p-1{color:var(--text-tertiary)}
+/* A 3.41: Invoice bị khóa khi Fill giá chưa Lock */
+.detail-body.inv-gated>:not(.inv-gate){opacity:.55;pointer-events:none}
+.inv-gate{display:flex;align-items:center;gap:12px;margin-bottom:12px;padding:10px 14px;border-radius:10px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.4);color:#92400E}
+.inv-gate>.ti{font-size:20px;flex:none}
+.inv-gate>div{flex:1;min-width:0;display:flex;flex-direction:column;font-size:12.5px;line-height:1.35}
+.inv-gate>div b{font-size:13px}
+body.ui2 #u2ShipHead .act{flex-direction:column;align-items:stretch}
 .bk-tbl.bk-ctr .s,.bk-tbl.bk-ctr .s2{margin-left:auto;margin-right:auto}
 body.ui2 #page-booking .bk-tbl td{padding-left:6px;padding-right:6px}
 body.ui2 #page-booking .bk-tbl thead th{padding-left:6px;padding-right:6px}
@@ -61334,10 +61398,14 @@ function dashHtml(){
   var panel='<div class="u2d-panel"><div class="u2d-phead">'+seg+(_st.view==='cal'?'<button type="button" class="u2d-today" data-u2="today">Hôm nay</button>':'<span class="k">'+Math.min(5,D.up.length)+' LÔ SẮP XUẤT BẾN</span>')+'</div>'+(_st.view==='cal'?calHtml(D):radarSvg(D))+'</div>';
   var kp=function(cls,lab,val,sub){ return '<div class="u2d-kp '+cls+'"><span>'+lab+'</span><b>'+val+'</b><small>'+sub+'</small></div>'; };
   var kpis=kp('r','Chưa VST',vst,vst?'cần xác nhận trước cut-off':'đã xong hết')+kp('w','Lô đang chạy',st.pending||0,(st.total||0)+' lô trong hệ thống')+kp('w','Chưa gửi chứng từ',docN,docN?'cần gửi cho khách':'đã gửi đủ')+kp('g','ETD trong 7 ngày',wk,tqN?tqN+' lô chưa thông quan':'tính từ hôm nay');
-  var list=D.items.filter(function(it){return _st.tab==='all'||it.urgent;}).slice(0,6);
+  var isAcc=(u.role==='accountant'), srcItems=D.items;
+  if(isAcc){   // A 3.41: Kế toán — lô còn khoản phải trả NCC chưa thanh toán (cùng nguồn với To do list › Chưa TT NCC)
+    try{ srcItems=_wsTodoAccItems('xuat').map(function(it){ return {r:it.r,urgent:!!(it.acc&&it.acc.ocf),tags:[{k:'unp',label:it.acc.n+' khoản chưa TT · '+_wsTodoMoney(it.acc.sums)}]}; }); }catch(e){ srcItems=[]; }
+  }
+  var list=srcItems.filter(function(it){return _st.tab==='all'||it.urgent;}).slice(0,6);
   var rowsH=list.map(function(it){ var r=it.r, days=r.etd?Math.ceil((new Date(r.etd+'T00:00:00').getTime()-new Date(D.today+'T00:00:00').getTime())/86400000):null;
     var why=it.tags.map(function(t){return t.label;}).join(' · ');
-    return '<div class="u2d-tk'+(it.urgent?' urg':'')+'"><div class="stub"><b>'+(days===null?'—':(days<0?'+'+(-days):days))+'</b><em>'+(days!==null&&days<0?'TRỄ':'NGÀY')+'</em></div><div class="body"><div class="l1"><b>'+esc(lotTitle(r))+'</b><span>'+esc([r.shipper,(r.vol?r.vol+'×':'')+(r.typeCont||'')].filter(Boolean).join(' · '))+'</span></div><div class="l2">'+esc(why)+(r.pod?' · '+esc(r.pod):'')+(r.etd?' · ETD '+dm(r.etd):'')+'</div></div><button type="button" class="go" data-u2="open:'+esc(r._id)+'">Mở lô →</button></div>'; }).join('')||'<div class="u2d-empty"><i class="ti ti-circle-check"></i> Không có việc cần xử lý.</div>';
+    return '<div class="u2d-tk'+(it.urgent?' urg':'')+'"><div class="stub"><b>'+(days===null?'—':(days<0?'+'+(-days):days))+'</b><em>'+(days!==null&&days<0?'TRỄ':'NGÀY')+'</em></div><div class="body"><div class="l1"><b>'+esc(lotTitle(r))+'</b><span>'+esc([r.shipper,(r.vol?r.vol+'×':'')+(r.typeCont||'')].filter(Boolean).join(' · '))+'</span></div><div class="l2">'+esc(why)+(r.pod?' · '+esc(r.pod):'')+(r.etd?' · ETD '+dm(r.etd):'')+'</div></div><button type="button" class="go" data-u2="open:'+esc(r._id)+'">Mở lô →</button></div>'; }).join('')||'<div class="u2d-empty"><i class="ti ti-circle-check"></i> '+(isAcc?'Không có lô nào chưa thanh toán.':'Không có việc cần xử lý.')+'</div>';
   var tabs='<div class="u2d-tabs"><button type="button" data-u2="tab:all" aria-pressed="'+(_st.tab==='all')+'">Tất cả</button><button type="button" data-u2="tab:urgent" aria-pressed="'+(_st.tab==='urgent')+'">Gấp</button></div>';
   var vs=(typeof _homeUpcomingVessels==='function'?_homeUpcomingVessels(4):[]).map(function(v){ var dd=Math.ceil((new Date(v.date+'T00:00:00').getTime()-new Date(D.today+'T00:00:00').getTime())/86400000);
     return '<div class="u2d-vs"><div class="dt">'+pad(+v.date.slice(8))+'<em>/'+v.date.slice(5,7)+'</em></div><div class="tx"><b>'+esc(v.vessel)+(v.voy?' '+esc(v.voy):'')+'</b><span>'+v.count+' lô</span></div><i class="'+(dd<=2?'r':(dd<=4?'a':'b'))+'">'+(dd<=0?'hôm nay':'còn '+dd+' ngày')+'</i></div>'; }).join('')||'<div class="u2d-empty">Chưa có tàu sắp chạy.</div>';
@@ -61447,8 +61515,8 @@ function counts(){
 function shown(){ var e=g('lotCountShown_xuat'); return e?(e.textContent||'0'):'0'; }
 function headHtml(){
   return '<div class="act">'
-   +'<button type="button" class="bk" data-u2s="bulk"><span class="stk" aria-hidden="true"><i></i><i></i><i></i></span><span>Thêm hàng loạt</span></button>'
    +'<button type="button" class="p" data-u2s="add"><b aria-hidden="true">+</b><span>Thêm lô hàng</span></button>'
+   +'<button type="button" class="bk" data-u2s="bulk"><span class="stk" aria-hidden="true"><i></i><i></i><i></i></span><span>Thêm hàng loạt</span></button>'
    +'</div>';
 }
 function origBtn(k){
