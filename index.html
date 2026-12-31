@@ -1900,6 +1900,7 @@ window._svcShippingCostRank=_svcShippingCostRank;
 // Sắp xếp 1 danh sách dịch vụ (mỗi phần tử có .code/.name — SVCS hoặc revenueRows của Costing đều
 // khớp shape này): nhóm Shipping cost lên đầu đúng thứ tự OCF→THC→Bil→MNF→SEL→TLX, phần Local Service
 // còn lại giữ nguyên thứ tự tương đối gốc, xếp sau (sort ổn định — không đổi thứ tự trong cùng nhóm).
+// A 3.44: Setting › Vận hành Logistics › Sơ đồ hệ thống (8 trang SVG, xuất PNG/PDF) — chỉ đọc, không đổi logic
 // A 3.43: Invoice — kéo thả dòng dịch vụ; Debit Note in ra đúng thứ tự tab Invoice (_invOrderedSvcs dùng chung); VAT mặc định 10% từ 01/01/2027 cho lô chưa lên Debit Note (_vatDefaultYes)
 // A 3.42: Finance › Debts › Phải thu: 1 nút "Xuất báo cáo" (pop-up chọn Shipper + khoảng ETD + chỉ lô đã debit / tất cả → PDF hoặc Excel); cột TT debit có dấu ✓; bộ lọc "Đã debit"
 // A 3.41: Unlock Fill giá → lô về Confirm; tab Invoice chỉ thao tác khi Fill giá đã Lock; chấm hành trình ở cột Route (Shipment List); Dashboard Kế toán: Cần xử lý ngay = lô chưa thanh toán; Release Standby: email Duyệt lệnh; nút Loading confirm ở trang chi tiết; Shipment List: bỏ thẻ Lịch + Ghi chú, 2 nút xếp dọc
@@ -2370,7 +2371,7 @@ window.xuatCloseTab=xuatCloseTab;
 
 // ── App Update Checker: so sánh APP_BUILD nhúng trong file, tránh dùng etag/last-modified
 // (etag/last-modified dao động giữa các edge node CDN → báo cập nhật nhầm dù file không đổi)
-window.APP_BUILD='A 3.43';window.COCO_SHOW_OCR_BTN=true;
+window.APP_BUILD='A 3.44';window.COCO_SHOW_OCR_BTN=true;
 (function(){
   var _remoteBuild=null;
   function _parseBuild(txt){
@@ -37130,7 +37131,7 @@ function renderSettings(){
   const _tabs=[
     {id:'data',    icon:'ti-database',       label:'Dữ liệu & Danh mục',      badge:3},
     {id:'finance', icon:'ti-coin',           label:'Tài chính & Thanh toán',   badge:1},
-    {id:'ops',     icon:'ti-ship',           label:'Vận hành Logistics',        badge:1},
+    {id:'ops',     icon:'ti-ship',           label:'Vận hành Logistics',        badge:2},
     {id:'users',   icon:'ti-shield-lock',    label:'Người dùng & Bảo mật',     badge:3},
     {id:'backup',  icon:'ti-database-export',label:'Dữ liệu & Sao lưu',        badge:1},
     {id:'ui',      icon:'ti-palette',        label:'Giao diện',                badge:0},
@@ -37230,6 +37231,7 @@ function renderSettings(){
   const tab3Html=tabPanel('ops',
     tabSectionHeader('ti-ship','Vận hành Logistics','Cài đặt liên quan đến quy trình vận hành logistics'),
     _warehouseSettingsHtml()
+    +stgBox('sysmap','ti-sitemap','Sơ đồ hệ thống: module & dữ liệu','',_sysMapBoxHtml())
   );
 
   // ── TAB 4: Người dùng & Bảo mật ──────────────────────────────────────
@@ -37423,6 +37425,7 @@ function _stgToggle(key){
     if(key==='cargo'&&typeof renderCargoNamesList==='function')renderCargoNamesList();
     if(key==='acct'&&typeof renderAcctInfoList==='function')renderAcctInfoList();
     if(key==='warehouse'&&typeof renderWarehouseList==='function')renderWarehouseList();
+    if(key==='sysmap'&&typeof _sysMapRender==='function')_sysMapRender();
     if(key==='backup'&&typeof _bkShowLast==='function')_bkShowLast();
   }
 }
@@ -37578,6 +37581,495 @@ async function saveWarehouses(){
   setLoading(false);
 }
 window.saveWarehouses=saveWarehouses;
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   A 3.44 — SƠ ĐỒ HỆ THỐNG (Cài đặt › Vận hành Logistics › "Sơ đồ hệ thống")
+   8 trang sơ đồ vẽ bằng SVG từ dữ liệu mô tả bên dưới (không phụ thuộc thư viện ngoài):
+   1 Tổng quan module · 2 Luồng nghiệp vụ · 3 Liên hệ giữa module · 4 Quan hệ dữ liệu (Firestore)
+   5 Ma trận Module × Collection · 6-8 Chi tiết từng module + Cloud Functions.
+   Xuất PNG (trang đang xem) và PDF (tất cả trang). Chỉ đọc — KHÔNG đụng dữ liệu hay logic nghiệp vụ.
+   ═══════════════════════════════════════════════════════════════════════════ */
+var _SM_W=1600, _SM_H=1131;
+var _SM_C={ops:['#1a4b8c','#E6EEF8'],fin:['#0F6E56','#E3F4EE'],biz:['#B45309','#FDF1E1'],int:['#6D28D9','#EFE9FB'],ext:['#475569','#EEF1F5'],data:['#0F172A','#F1F5F9']};
+var _SM_GN={ops:'Vận hành lô hàng',fin:'Tài chính',biz:'Kinh doanh',int:'Nội bộ & hệ thống',ext:'Dịch vụ ngoài',data:'Dữ liệu'};
+var _SM_FONT="'Segoe UI',Roboto,Arial,sans-serif";
+var _smCtx=null;
+window._smWarn=[];
+function _smEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function _smTw(s,fs,b){
+  if(!_smCtx){ try{_smCtx=document.createElement('canvas').getContext('2d');}catch(e){_smCtx=null;} }
+  if(!_smCtx)return String(s).length*fs*0.54;
+  _smCtx.font=(b?'700 ':'400 ')+fs+'px '+_SM_FONT;
+  return _smCtx.measureText(String(s)).width;
+}
+function _smWrap(s,maxW,fs,b){
+  const words=String(s==null?'':s).split(/\s+/).filter(Boolean), out=[]; let cur='';
+  words.forEach(function(w){
+    const t=cur?cur+' '+w:w;
+    if(cur&&_smTw(t,fs,b)>maxW){ out.push(cur); cur=w; } else cur=t;
+  });
+  if(cur)out.push(cur);
+  return out.length?out:[''];
+}
+function _smT(x,y,s,o){ o=o||{};
+  return '<text x="'+x+'" y="'+y+'" font-size="'+(o.fs||12)+'" font-weight="'+(o.b?700:400)+'" fill="'+(o.fill||'#1f2937')+'"'
+    +(o.anchor?' text-anchor="'+o.anchor+'"':'')+(o.tr?' transform="'+o.tr+'"':'')+(o.it?' font-style="italic"':'')+'>'+_smEsc(s)+'</text>';
+}
+function _smR(x,y,w,h,o){ o=o||{};
+  return '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+(o.rx==null?8:o.rx)+'" fill="'+(o.fill||'#fff')+'" stroke="'+(o.stroke||'none')+'" stroke-width="'+(o.sw||1)+'"'+(o.dash?' stroke-dasharray="'+o.dash+'"':'')+'/>';
+}
+/* thẻ trắng viền màu nhóm: tiêu đề + các dòng (tự xuống dòng) — ghi cảnh báo nếu chữ tràn khung */
+function _smBox(x,y,w,h,g,title,lines,o){ o=o||{};
+  const col=_SM_C[g][0]; let s=_smR(x,y,w,h,{fill:o.fill||'#fff',stroke:col,rx:o.rx||10,sw:o.sw||1.4});
+  let cy=y+(o.pad||22); const tfs=o.tfs||13.5, fs=o.fs||11.5;
+  _smWrap(title,w-24,tfs,1).forEach(function(l){ s+=_smT(x+12,cy,l,{fs:tfs,b:1,fill:col}); cy+=tfs+4; });
+  cy+=1;
+  (lines||[]).forEach(function(ln){
+    _smWrap(ln,w-24,fs,0).forEach(function(l){ s+=_smT(x+12,cy,l,{fs:fs,fill:o.tc||'#374151'}); cy+=fs+4.5; });
+  });
+  if(cy>y+h+1)window._smWarn.push(title+' (tràn '+Math.round(cy-y-h)+'px)');
+  return s;
+}
+function _smPanel(x,y,w,h,g,title){
+  return _smR(x,y,w,h,{fill:_SM_C[g][1],stroke:_SM_C[g][0],rx:14,sw:1.5})+_smT(x+16,y+26,title,{fs:14,b:1,fill:_SM_C[g][0]});
+}
+function _smChip(x,y,w,h,g,text,o){ o=o||{};
+  let s=_smR(x,y,w,h,{fill:'#fff',stroke:_SM_C[g][0],rx:8,sw:1.2});
+  const ls=_smWrap(text,w-14,o.fs||11.5,1), lh=(o.fs||11.5)+3, y0=y+h/2-(ls.length*lh)/2+(o.fs||11.5)-1;
+  ls.forEach(function(l,i){ s+=_smT(x+w/2,y0+i*lh,l,{fs:o.fs||11.5,b:1,fill:_SM_C[g][0],anchor:'middle'}); });
+  return s;
+}
+function _smMarkers(){
+  let cols=['#1a4b8c','#0F6E56','#B45309','#6D28D9','#475569','#64748b','#dc2626'], s='<defs>';
+  cols.forEach(function(c){ s+='<marker id="ar'+c.slice(1)+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="'+c+'"/></marker>'; });
+  return s+'</defs>';
+}
+/* mũi tên nhiều đoạn: pts=[[x,y],…]; o.both = 2 đầu; o.dash; o.col */
+function _smArrow(pts,o){ o=o||{}; const col=o.col||'#64748b', id='url(#ar'+col.slice(1)+')';
+  return '<polyline points="'+pts.map(function(p){return p[0]+','+p[1];}).join(' ')+'" fill="none" stroke="'+col+'" stroke-width="'+(o.sw||1.6)+'"'
+    +(o.dash?' stroke-dasharray="'+o.dash+'"':'')+' marker-end="'+id+'"'+(o.both?' marker-start="'+id+'"':'')+'/>';
+}
+function _smLabel(x,y,text,o){ o=o||{}; const fs=o.fs||10.5, w=_smTw(text,fs,0)+10;
+  return '<rect x="'+(x-w/2)+'" y="'+(y-fs)+'" width="'+w+'" height="'+(fs+5)+'" rx="4" fill="'+(o.bg||'#fff')+'" opacity=".94"/>'+_smT(x,y,text,{fs:fs,fill:o.fill||'#475569',anchor:'middle'});
+}
+function _smPage(title,sub,inner,n){
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="'+_SM_W+'" height="'+_SM_H+'" viewBox="0 0 '+_SM_W+' '+_SM_H+'" font-family="'+_SM_FONT+'">'
+    +_smMarkers()+'<rect width="'+_SM_W+'" height="'+_SM_H+'" fill="#ffffff"/>'
+    +_smT(40,48,title,{fs:26,b:1,fill:'#0f172a'})+_smT(40,72,sub,{fs:13,fill:'#64748b'})
+    +inner
+    +_smT(40,_SM_H-14,'COCOSEA · '+(window.APP_BUILD||'')+' · Sơ đồ hệ thống — tạo từ rà soát mã nguồn',{fs:10.5,fill:'#94a3b8'})
+    +_smT(_SM_W-40,_SM_H-14,'Trang '+n+'/8',{fs:10.5,fill:'#94a3b8',anchor:'end'})
+    +'</svg>';
+}
+
+/* ── Mô tả 14 module (dùng chung cho trang Ma trận và trang Chi tiết) ── */
+var _SM_COLS=[['lots','Lô hàng\n(lots_xuat/nhap)'],['partners','partners'],['bk','booking_\nrequests'],['ves','vessels'],['fx','fxRates'],['pr','payment\nRequests'],['debt','debtEntries'],['cash','cash\nTransactions'],['pay','payroll'],['leave','leaves\nholidays'],['ocean','ocean_rates'],['quote','quotes'],['market','market*'],['cal','calendar\nTasks'],['pers','personal*\nnotes'],['users','users*'],['cfg','_config/*']];
+var _SM_MODS=[
+ {id:'home',n:'Dashboard',g:'int',rw:{lots:'R',bk:'R',pr:'R',debt:'R',cash:'R',cal:'R',leave:'R'},
+  f:'KPI và thẻ "Cần xử lý ngay" (to-do) theo vai trò: Doc/Cus, Kế toán (lô còn công nợ NCC chưa thanh toán), Sale.',
+  l:'Shipment List, Booking List, Finance, Task Progress (bấm vào thẻ để nhảy tới).',
+  k:'renderHomePage · _wsTodoToday · _wsTodoAccItems. Chỉ đọc cache, không ghi dữ liệu.'},
+ {id:'booking',n:'Booking List',g:'ops',rw:{bk:'RW',lots:'RW',partners:'R',ves:'R',cfg:'R'},
+  f:'3 tab: Booking request → Booking Standby → Booking confirm. Job ID request dạng RQA0001; cột Ghi chú, Push; Release Standby gửi email duyệt lệnh cấp rỗng cho hãng tàu.',
+  l:'CRM (đối tác/hãng tàu) · Vessel tool (tàu, ETD) · Shipment List (từ Standby/Confirm tạo lô).',
+  k:'Lô Standby ẩn khỏi Shipment List; Confirm hiện ở cả hai nơi. Lô giữ bkReqId để truy ngược booking_requests.'},
+ {id:'xuat',n:'Shipment List & chi tiết lô',g:'ops',rw:{lots:'RW',partners:'R',bk:'W',ves:'R',fx:'R',pr:'R',cash:'RW',cfg:'R'},
+  f:'Danh sách lô XK/NK; chi tiết lô gồm các tab Info · Cont/Seal · Service · Fill giá · Costing · Invoice (Debit Note) · Trucking · SCY · Document · History. Route dots, Loading confirm, Thêm hàng loạt.',
+  l:'Booking List (nguồn) · Vessel tool · Document Maker · Service/Job Report · Finance (công nợ, thanh toán) · CRM (Shipper, Party).',
+  k:'Trung tâm của hệ thống: mọi module khác đọc từ lots. Trạng thái lô: Booking request → Standby → Confirm → Đã Fill giá → Đã Costing → Đã gửi DN → Done (Cancel, Xóa CB).'},
+ {id:'vessel',n:'Vessel tool',g:'ops',rw:{ves:'RW',lots:'R'},
+  f:'Lịch tàu/voyage, cutoff, ETD/ETA, KPI tàu trễ/gần cutoff; quét tàu từ các lô hiện có.',
+  l:'Shipment List & Booking List (khớp theo vessel + voy).',
+  k:'scanVesselsFromLots · _vtComputeKpis. Khóa liên kết là tên tàu + chuyến (không có ID riêng).'},
+ {id:'svcrep',n:'Service Report',g:'ops',rw:{lots:'RW',partners:'R',cfg:'R'},
+  f:'Báo cáo dịch vụ theo lô: Trucking · SCY · C/O · Fumi · Phyto; xuất/nhập Excel (khóa là Job ID).',
+  l:'Shipment List (tab Trucking, SCY, Cont/Seal), CRM (nhà cung cấp dịch vụ).',
+  k:'3 report cũ (trucking, scy, co) được gộp vào module này qua goTab redirect.'},
+ {id:'jobrep',n:'Job Report',g:'ops',rw:{lots:'R',partners:'R'},
+  f:'Báo cáo theo từng Job: doanh thu, chi phí, lãi (tổng hợp từ dịch vụ và costing của lô).',
+  l:'Shipment List, Finance (Costing Report dùng cùng nguồn dữ liệu lô).',
+  k:'_jobReportData(opts) dùng chung với nút Report ở Shipment List.'},
+ {id:'docs',n:'Document Maker',g:'ops',rw:{lots:'RW',partners:'R',cfg:'R'},
+  f:'Soạn SI / B/L / chứng từ, xuất Word (.docx); Check bill: AI đọc draft B/L rồi đối chiếu với SI bằng quy tắc cố định.',
+  l:'Shipment List (tab Document, Document Maker), CRM (thông tin Shipper/Consignee).',
+  k:'Cloud Function billCheck (AI chỉ đọc chữ, app tự đối chiếu). Không sửa dữ liệu lô khi check.'},
+ {id:'fin',n:'Finance',g:'fin',rw:{cash:'RW',debt:'RW',pr:'RW',lots:'RW',partners:'R',pay:'RW',leave:'RW',fx:'RW',cfg:'RW',users:'R'},
+  f:'10 tab: Cash Book · Debts (phải thu/phải trả) · Refund data · Payroll (+ Nghỉ phép) · Categories · Financial Report · VAT Report · Quyết toán · Costing Report · Payment Request.',
+  l:'Shipment List (Debit Note → phải thu; costing/NCC → phải trả; thanh toán ghi ngược về dịch vụ của lô) · CRM (đối tác) · Dashboard (to-do kế toán).',
+  k:'_syncPayToCashBook là điểm nối: thanh toán ở bất kỳ đâu đều đồng bộ về Sổ quỹ, Lệnh thanh toán và trạng thái dịch vụ (apPaidStatus).'},
+ {id:'crm',n:'CRM',g:'biz',rw:{partners:'RW',market:'RW',cfg:'RW',lots:'R'},
+  f:'Đối tác (Shipper, Consignee, Carrier, NCC…, PIC Sale), Contract List (hợp đồng dịch vụ, Bên A), Market data (shipper thị trường).',
+  l:'Mọi module chọn đối tác theo tên ngắn (shortname): Booking, Shipment, Finance, Sale Support.',
+  k:'Contract và Market data hiển thị dưới CRM (sbParent trong goTab). Sale chỉ thấy khách của mình.'},
+ {id:'sale',n:'Sale Support',g:'biz',rw:{ocean:'RW',quote:'RW',partners:'R',cfg:'RW'},
+  f:'Ocean rates (bảng giá cước), Quotation (báo giá), Coconut tool (báo giá xơ dừa/mụn dừa).',
+  l:'CRM (khách hàng), Booking List (Sale tạo request cho khách của mình).',
+  k:'Báo giá lưu ở quotes, cấu hình mẫu ở _config/cocoquote. Tách khỏi lô hàng, không ghi vào lots.'},
+ {id:'notes',n:'COCO NOTES',g:'int',rw:{pers:'RW',cfg:'RW'},
+  f:'Ghi chú cá nhân và ghi chú chung của nhóm.',l:'Độc lập, không liên kết lô hàng.',k:'personalNotes (riêng từng người) · _config/sharedNotes (dùng chung).'},
+ {id:'deadline',n:'Task Progress',g:'int',rw:{cal:'RW',pers:'RW',lots:'R'},
+  f:'Lịch và việc cần làm: deadline theo lô (ETD, cutoff) cùng việc tự thêm.',l:'Shipment List (deadline), Dashboard.',k:'calendarTasks (chung) · personalCalendarTasks (riêng).'},
+ {id:'users',n:'User & phân quyền',g:'int',rw:{users:'RW',cfg:'RW'},
+  f:'Tạo/sửa người dùng, vai trò (admin, doc, cus, acc, sale…), bảng phân quyền chi tiết, duyệt thiết bị đăng nhập.',
+  l:'Áp dụng cho mọi module qua can() và quyền "Truy cập module" trong goTab.',
+  k:'Cloud Function adminCreateUser / adminResetPassword. Quyền ở _config/permissions, bảo mật ở _config/securitySettings.'},
+ {id:'settings',n:'Setting',g:'int',rw:{cfg:'RW',lots:'R',partners:'R'},
+  f:'5 nhóm: Dữ liệu & Danh mục (dịch vụ, cảng/ICD) · Tài chính (ngân hàng) · Vận hành Logistics (kho, Sơ đồ hệ thống) · Người dùng & Bảo mật · Dữ liệu & Sao lưu · Giao diện.',
+  l:'Danh mục dịch vụ → Fill giá/Invoice của lô; ngân hàng → Finance; cảng/kho → Booking, Shipment.',
+  k:'Backup toàn bộ đọc mọi collection. Cloud Function aiHealth kiểm tra kết nối AI.'}
+];
+var _SM_FN=[
+ ['eportCheck','Cont/Seal: đối chiếu eport với tab Cont/Seal (đăng nhập bằng Secret EPORT_USER/EPORT_PASS do người dùng đặt)'],
+ ['eportRegister','Đăng ký xuất tàu — chỉ chạy sau khi người dùng xác nhận trong app'],
+ ['billCheck','Document Maker: AI đọc draft B/L để đối chiếu với SI'],
+ ['planScan','Thêm hàng loạt: quét ảnh kế hoạch xuất thành các dòng lô'],
+ ['ocrContScan','Cont/Seal: đọc ảnh container/seal bằng AI'],
+ ['getVcbRate','Finance › tỷ giá: lấy USD bán ra Vietcombank, chỉ điền vào ô'],
+ ['aiHealth','Setting: kiểm tra khóa API, hạn mức, model AI'],
+ ['adminCreateUser','User: tạo tài khoản đăng nhập mới'],
+ ['adminResetPassword','User: đặt lại mật khẩu']
+];
+
+/* ═══ TRANG 1 — Tổng quan module ═══ */
+function _smP1(){
+  let s='';
+  // Panel A — vận hành
+  s+=_smPanel(40,100,760,336,'ops','VẬN HÀNH LÔ HÀNG');
+  const A=[['Booking List','Booking request → Standby → Confirm; tạo lô khi Standby/Confirm.'],
+    ['Shipment List','Lô XK/NK + trang chi tiết (Info, Cont/Seal, Service, Fill giá, Costing, Invoice, Trucking, SCY, Document, History).'],
+    ['Vessel tool','Lịch tàu/voyage, cutoff, ETD/ETA, KPI tàu trễ.'],
+    ['Service Report','Trucking · SCY · C/O · Fumi · Phyto theo lô.'],
+    ['Job Report','Báo cáo theo Job: doanh thu, chi phí, lãi.'],
+    ['Document Maker','Soạn SI/B/L (Word), Check bill bằng AI.']];
+  A.forEach(function(m,i){ const x=56+(i%3)*246, y=140+Math.floor(i/3)*138;
+    s+=_smBox(x,y,232,126,'ops',m[0],[m[1]],{sw:i===1?3:1.4,fill:i===1?'#F3F8FF':'#fff'});
+  });
+  s+=_smT(56,424,'Shipment List là trung tâm: các module còn lại đọc/ghi quanh bản ghi lô (lots_xuat · lots_nhap).',{fs:11,fill:'#1a4b8c',it:1});
+  // Panel B — tài chính
+  s+=_smPanel(820,100,740,336,'fin','TÀI CHÍNH');
+  s+=_smR(836,136,708,286,{fill:'#fff',stroke:'#0F6E56',rx:10,sw:1.4})+_smT(852,162,'Finance',{fs:14,b:1,fill:'#0F6E56'});
+  ['Cash Book','Debts (phải thu / phải trả)','Refund data','Payroll + Nghỉ phép','Categories','Financial Report','VAT Report','Quyết toán','Costing Report','Payment Request'].forEach(function(t,i){
+    s+=_smChip(852+(i%5)*136,176+Math.floor(i/5)*60,128,50,'fin',t,{fs:11});
+  });
+  ['Sổ quỹ ↔ Công nợ ↔ Lệnh thanh toán ↔ Dịch vụ của lô: thanh toán ở bất kỳ nơi nào đều đồng bộ về các nơi còn lại (hàm _syncPayToCashBook).','Debit Note từ lô hàng tạo công nợ phải thu; chi phí NCC trong costing tạo công nợ phải trả; hoa hồng/kickback đi qua Refund data.','Tỷ giá (fxRates) cập nhật tại đây và được chốt vào lô khi gửi Debit Note. Các báo cáo (Financial, VAT, Quyết toán, Costing) chỉ tổng hợp từ cùng dữ liệu.'].forEach(function(t,k){ _smWrap('• '+t,672,11.5,0).forEach(function(l,j){ s+=_smT(852,318+k*40+j*15,l,{fs:11.5,fill:'#374151'}); }); });
+  // Panel C — kinh doanh
+  s+=_smPanel(40,456,760,246,'biz','KINH DOANH');
+  s+=_smR(56,490,360,198,{fill:'#fff',stroke:'#B45309',rx:10,sw:1.4})+_smT(70,516,'CRM',{fs:14,b:1,fill:'#B45309'});
+  s+=_smChip(70,530,332,40,'biz','Đối tác: Shipper · Consignee · Carrier · NCC · PIC Sale',{fs:11});
+  s+=_smChip(70,578,160,40,'biz','Contract List',{fs:11})+_smChip(242,578,160,40,'biz','Market data',{fs:11});
+  s+=_smT(70,646,'Danh bạ đối tác dùng chung cho mọi module',{fs:11,fill:'#374151'})+_smT(70,662,'(khóa liên kết = tên ngắn / shortname).',{fs:11,fill:'#374151'});
+  s+=_smR(432,490,352,198,{fill:'#fff',stroke:'#B45309',rx:10,sw:1.4})+_smT(446,516,'Sale Support',{fs:14,b:1,fill:'#B45309'});
+  s+=_smChip(446,530,324,40,'biz','Ocean rates (bảng giá cước)',{fs:11})+_smChip(446,578,324,40,'biz','Quotation (báo giá)',{fs:11})+_smChip(446,626,324,40,'biz','Coconut tool (xơ dừa / mụn dừa)',{fs:11});
+  // Panel D — nội bộ
+  s+=_smPanel(820,456,740,246,'int','NỘI BỘ & HỆ THỐNG');
+  [['Dashboard','KPI + "Cần xử lý ngay" theo vai trò'],['COCO NOTES','Ghi chú cá nhân & chung'],['Task Progress','Lịch, deadline theo lô']].forEach(function(m,i){
+    s+=_smBox(836+i*240,490,226,92,'int',m[0],[m[1]],{fs:11});
+  });
+  [['User & phân quyền','Vai trò, quyền chi tiết, duyệt thiết bị, cấp tài khoản'],['Setting','Danh mục dịch vụ/cảng/kho, ngân hàng, bảo mật, backup, giao diện']].forEach(function(m,i){
+    s+=_smBox(836+i*360,596,348,92,'int',m[0],[m[1]],{fs:11});
+  });
+  // Lớp dữ liệu
+  s+=_smPanel(40,742,1520,190,'data','LỚP DỮ LIỆU — Firebase Firestore (dự án cocosea-6b51d) · cache trình duyệt đồng bộ realtime bằng onSnapshot');
+  const D=[['Lô hàng',['lots_xuat','lots_nhap']],['Booking & lịch tàu',['booking_requests','vessels']],['Đối tác & kinh doanh',['partners','ocean_rates','quotes','marketShippers','marketTransactions']],
+    ['Tài chính',['cashTransactions','debtEntries','paymentRequests','fxRates','payroll']],['Nhân sự & nội bộ',['users','usernameMap','userDevices','profiles','leaves','holidays','calendarTasks','personalNotes']],
+    ['Cấu hình _config/*',['services','permissions','banks','cargoNames','portsIcds','warehouses','thuChiCategories','refundSettings','openingBalances','contracts','…']]];
+  D.forEach(function(d,i){ s+=_smBox(56+i*246,778,234,140,'data',d[0],[d[1].join(' · ')],{fs:10.5,tfs:12.5}); });
+  // Dịch vụ ngoài
+  s+=_smPanel(40,952,1520,150,'ext','DỊCH VỤ NGOÀI');
+  const E=[['GitHub Pages','app.cocoseavn.com — chỉ cần đưa index.html lên.'],['Firebase Auth','Đăng nhập; duyệt thiết bị; đổi mật khẩu định kỳ.'],
+    ['Cloud Functions (asia-southeast1)','eportCheck · eportRegister · billCheck · planScan · ocrContScan · getVcbRate · aiHealth · adminCreateUser · adminResetPassword'],
+    ['Secret Manager','Khóa AI, tài khoản eport (do người dùng tự đặt) — không nằm trong app.'],['Email soạn sẵn','Debit Note, duyệt lệnh cấp rỗng, mail booking (.eml / mailto).']];
+  const ew=[230,256,430,256,252]; let ex=56;
+  E.forEach(function(e,i){ s+=_smBox(ex,988,ew[i],100,'ext',e[0],[e[1]],{fs:10.5,tfs:12.5}); ex+=ew[i]+12; });
+  // nối
+  s+=_smArrow([[420,704],[420,740]],{col:'#64748b',both:1})+_smArrow([[1190,704],[1190,740]],{col:'#64748b',both:1});
+  s+=_smLabel(420,724,'đọc / ghi')+_smLabel(1190,724,'đọc / ghi');
+  s+=_smArrow([[800,934],[800,950]],{col:'#64748b',both:1});
+  return _smPage('Tổng quan module COCOSEA','14 module chia 4 nhóm nghiệp vụ, cùng đọc/ghi một lớp dữ liệu Firestore; Cloud Functions chỉ gọi khi người dùng bấm nút.',s,1);
+}
+
+/* ═══ TRANG 2 — Luồng nghiệp vụ ═══ */
+function _smStep(n,x,y,w,h,g,title,lines,chip){
+  let s=_smBox(x,y,w,h,g,title,lines,{pad:28,fs:12.5,tfs:14.5});
+  s+='<circle cx="'+(x+w-22)+'" cy="'+(y+22)+'" r="13" fill="'+_SM_C[g][0]+'"/>'+_smT(x+w-22,y+27,String(n),{fs:13,b:1,fill:'#fff',anchor:'middle'});
+  if(chip){ const cw=_smTw(chip,10.5,1)+16; s+=_smR(x+12,y+h-28,cw,20,{fill:_SM_C[g][1],stroke:_SM_C[g][0],rx:10,sw:1})+_smT(x+12+cw/2,y+h-14,chip,{fs:10.5,b:1,fill:_SM_C[g][0],anchor:'middle'}); }
+  return s;
+}
+function _smP2(){
+  let s='';
+  const xs=[30,430,830,1230], w=340;
+  s+=_smStep(1,xs[0],100,w,170,'biz','Khách hàng & báo giá',['CRM: đối tác, hợp đồng. Sale Support: Ocean rates, Quotation, Coconut tool.','Kết quả: giá tham chiếu và thông tin Shipper để mở booking.'],'chưa có lô');
+  s+=_smStep(2,xs[1],100,w,170,'ops','Booking request',['Booking List › Booking request: Doc/Cus/Sale nhập yêu cầu, Job ID RQA0001.','Doc/Cus xử lý lấy booking với hãng tàu; ghi chú lý do chưa lấy được.'],'booking_requests: request → booking');
+  s+=_smStep(3,xs[2],100,w,170,'ops','Booking Standby',['Hãng tàu giữ chỗ → hệ thống tạo LÔ trong lots_xuat (ẩn khỏi Shipment List).','Nút Release: email duyệt lệnh cấp rỗng cho hãng tàu / gửi shipper.'],'Trạng thái lô: Standby');
+  s+=_smStep(4,xs[3],100,w,170,'ops','Booking Confirm',['Lô hiện ở Shipment List với Job ID (VD XKA0137).','booking_requests.stage = confirm; lô giữ bkReqId.'],'Trạng thái lô: Confirm');
+  [0,1,2].forEach(function(i){ s+=_smArrow([[xs[i]+w+2,185],[xs[i+1]-2,185]],{col:'#1a4b8c'}); });
+  s+=_smArrow([[xs[3]+w/2,270],[xs[3]+w/2,292],[xs[0]+w/2,292],[xs[0]+w/2,314]],{col:'#1a4b8c'});
+  s+=_smStep(5,xs[0],316,w,190,'ops','Vận hành lô',['Shipment List › chi tiết lô: Cont/Seal (OCR ảnh, đối chiếu eport), Trucking, SCY, C/O, Document Maker (SI/B/L, Check bill).','Vessel tool theo dõi tàu, ETD/ETA.'],'Trạng thái lô: Confirm');
+  s+=_smStep(6,xs[1],316,w,190,'ops','Chọn dịch vụ & Fill giá',['Service: bật dịch vụ từ danh mục. Fill giá: giá bán, số lượng, VAT, Invoice Yes/No/Waived, Party.','Lock Fill giá. Unlock → lô quay lại Confirm.'],'Đã Fill giá');
+  s+=_smStep(7,xs[2],316,w,190,'fin','Costing',['Giá vốn từng dịch vụ (cost, nhà cung cấp), hoa hồng/kickback (COM-KB).','Tính lãi lô; nguồn cho Costing Report và công nợ phải trả.'],'Đã Costing');
+  s+=_smStep(8,xs[3],316,w,190,'fin','Invoice & Debit Note',['Chỉ thao tác khi Fill giá đã Lock. Số DN theo từng Party (dnByParty).','VAT 0/8/10% (mặc định 10% từ 1/1/2027 cho lô chưa lên DN). Gửi mail DN.'],'Đã gửi DN → Done');
+  [0,1,2].forEach(function(i){ s+=_smArrow([[xs[i]+w+2,411],[xs[i+1]-2,411]],{col:'#1a4b8c'}); });
+  // Dòng tiền
+  s+=_smPanel(30,528,1540,372,'fin','DÒNG TIỀN — FINANCE (đồng bộ hai chiều với dịch vụ của lô)');
+  const lanes=[
+    ['Phải thu (AR)','Nguồn: bước 8',['Debts › Phải thu: gom theo Shipper từ Debit Note (xuất PDF/Excel, chỉ lô đã debit)','Phiếu thu ở Cash Book (cashTransactions, type thu)','Lô: trạng thái thanh toán; công nợ giảm']],
+    ['Phải trả NCC (AP)','Nguồn: bước 7',['Debts › Phải trả: chi phí NCC từ costing, hạn thanh toán','Payment Request: lệnh thanh toán PRyymm-0001 (paymentRequests)','Phiếu chi ở Cash Book → apPaidStatus của dịch vụ về paid']],
+    ['Hoa hồng / Refund','Nguồn: bước 7 (COM-KB)',['Refund data: lọc theo mốc ngày (refundSettings), xuất Excel/PDF','Payment Request source = refund (gom theo người nhận)','Phiếu chi ở Cash Book → đánh dấu đã trả trong comKb']]
+  ];
+  lanes.forEach(function(L,i){ const y=564+i*106;
+    s+=_smR(48,y,196,94,{fill:'#fff',stroke:'#0F6E56',rx:10,sw:1.4})+_smT(60,y+34,L[0],{fs:13.5,b:1,fill:'#0F6E56'})+_smT(60,y+56,L[1],{fs:11.5,fill:'#64748b'});
+    L[2].forEach(function(t,j){ const x=282+j*430;
+      s+=_smBox(x,y,360,94,'fin','',[t],{pad:8,fs:12.5,tc:'#1f2937'});
+      if(j<2) s+=_smArrow([[x+362,y+47],[x+428,y+47]],{col:'#0F6E56'});
+    });
+    s+=_smArrow([[246,y+47],[280,y+47]],{col:'#0F6E56'});
+  });
+  s+=_smT(48,890,'Báo cáo tổng hợp đọc từ cùng dữ liệu: Costing Report · Financial Report · VAT Report · Quyết toán · Job Report · Service Report.',{fs:11.5,fill:'#0F6E56',it:1});
+  // Chuỗi trạng thái
+  s+=_smPanel(30,920,1540,170,'ops','CHUỖI TRẠNG THÁI CỦA LÔ (trường status)');
+  const st=['Booking request','Standby','Confirm','Đã Fill giá','Đã Costing','Đã gửi DN','Done'];
+  st.forEach(function(t,i){ const x=50+i*211;
+    s+=_smChip(x,958,170,46,'ops',t,{fs:12.5});
+    if(i<st.length-1) s+=_smArrow([[x+172,981],[x+209,981]],{col:'#1a4b8c'});
+  });
+  s+=_smChip(251,1030,170,40,'biz','Cancel · Xóa CB',{fs:11.5})+_smT(432,1055,'hủy booking — xảy ra từ Standby/Confirm',{fs:11.5,fill:'#374151'});
+  s+=_smChip(890,1030,210,40,'ops','Unlock Fill giá',{fs:11.5})+_smT(1112,1055,'lô từ Đã Fill giá / Đã Costing quay về Confirm',{fs:11.5,fill:'#374151'});
+  return _smPage('Luồng nghiệp vụ & trạng thái lô hàng','Từ báo giá đến thu/chi tiền — mỗi bước nằm ở module nào và để lại dữ liệu gì.',s,2);
+}
+
+/* ═══ TRANG 3 — Liên hệ giữa các module (trục là lô hàng) ═══ */
+function _smP3(){
+  let s='';
+  const hub={x:600,y:350,w:400,h:340};
+  s+=_smR(hub.x,hub.y,hub.w,hub.h,{fill:'#F3F8FF',stroke:'#1a4b8c',rx:14,sw:3});
+  s+=_smT(hub.x+hub.w/2,hub.y+32,'LÔ HÀNG',{fs:20,b:1,fill:'#1a4b8c',anchor:'middle'});
+  s+=_smT(hub.x+hub.w/2,hub.y+54,'Shipment List · lots_xuat / lots_nhap',{fs:12,fill:'#475569',anchor:'middle'});
+  ['Info · Cont/Seal · bookingConts','svcs{} — dịch vụ, giá, VAT, party, costing','dnNo · dnByParty — Debit Note','truckings[] · comKb{com,kb} · vatInvoices[]','svcOrder · roe · priceLocked','eventLog[] — History / audit'].forEach(function(t,i){
+    s+=_smR(hub.x+22,hub.y+76+i*40,hub.w-44,32,{fill:'#fff',stroke:'#c7d7ee',rx:8,sw:1})+_smT(hub.x+hub.w/2,hub.y+97+i*40,t,{fs:11.5,fill:'#1f2937',anchor:'middle'});
+  });
+  const L=[['biz','CRM','Đối tác, hợp đồng, Market data'],['biz','Sale Support','Ocean rates, Quotation, Coconut tool'],['ops','Booking List','Request → Standby → Confirm'],['int','Setting','Danh mục dịch vụ, cảng, kho, ngân hàng'],['int','User & phân quyền','Vai trò, quyền, thiết bị']];
+  const Ly=[100,214,328,442,556], hy=[400,450,500,550,600];
+  const Llab=['Shipper · Consignee · Party','giá tham chiếu','tạo lô Standby/Confirm (bkReqId)','danh mục dịch vụ, cảng, kho, ngân hàng','can() · createdBy / updatedBy'];
+  L.forEach(function(m,i){
+    s+=_smBox(40,Ly[i],330,100,m[0],m[1],[m[2]],{fs:11.5});
+    const ax=370, ay=Ly[i]+50, bx=hub.x-2, by=hy[i];
+    s+=_smArrow([[ax+2,ay],[bx,by]],{col:_SM_C[m[0]][0],dash:i===1?'6 4':null});
+    s+=_smLabel(ax+(bx-ax)*0.5,ay+(by-ay)*0.5-4,Llab[i]);
+  });
+  const R=[['ops','Vessel tool','Lịch tàu, cutoff, KPI tàu trễ'],['ops','Document Maker','SI / B/L, Check bill'],['ops','Service Report · Job Report','Trucking, SCY, C/O, Fumi, Phyto · lãi theo Job'],['fin','Finance','Cash Book, Debts, Payment Request, Report'],['int','Dashboard','KPI + Cần xử lý ngay'],['int','Task Progress','Lịch, deadline']];
+  const Ry=[100,209,318,427,536,645], rhy=[395,440,485,530,575,620];
+  const Rlab=['vessel + voy ↔ vessels','SI / B/L theo lô','trucking, SCY, C/O…','DN → phải thu · costing → phải trả','KPI, to-do','ETD / cutoff'];
+  const Rboth=[1,1,1,1,0,0];
+  R.forEach(function(m,i){
+    s+=_smBox(1230,Ry[i],330,95,m[0],m[1],[m[2]],{fs:11.5});
+    const ax=1230, ay=Ry[i]+47, bx=hub.x+hub.w+2, by=rhy[i];
+    s+=_smArrow([[bx,by],[ax-2,ay]],{col:_SM_C[m[0]][0],both:Rboth[i]});
+    s+=_smLabel(bx+(ax-bx)*0.5,by+(ay-by)*0.5-4,Rlab[i]);
+  });
+  s+=_smPanel(40,772,1520,200,'data','Liên hệ ngoài trục lô');
+  ['Finance ↔ CRM: đối tác trên phiếu thu/chi, công nợ và lệnh thanh toán (partnerRef / partner).',
+   'Sale Support ↔ CRM: cùng nhóm Kinh doanh; Contract và Market data nằm dưới CRM.',
+   'Finance › Payroll ↔ Nghỉ phép ↔ User: liên kết bằng email.',
+   'Setting › Danh mục dịch vụ ↔ lô: mỗi dịch vụ trong lô tham chiếu key của danh mục.',
+   'Dashboard và Task Progress chỉ đọc; không module nào khác phụ thuộc vào chúng.'].forEach(function(t,i){
+    _smWrap('• '+t,700,12,0).forEach(function(l,j){ s+=_smT(56+(i%2)*760,830+Math.floor(i/2)*52+j*16,l,{fs:12,fill:'#374151'}); });
+  });
+  s+=_smPanel(40,992,1520,100,'ext','CLOUD FUNCTIONS gắn với lô');
+  s+=_smT(56,1042,'eportCheck / eportRegister (tab Cont/Seal) · ocrContScan (tab Cont/Seal) · planScan (Thêm hàng loạt) · billCheck (Document Maker) · getVcbRate (Finance, tỷ giá)',{fs:12,fill:'#374151'});
+  s+=_smT(56,1064,'Hàm chỉ chạy khi người dùng bấm nút; kết quả đưa về app để người dùng kiểm tra rồi mới lưu.',{fs:11,fill:'#64748b'});
+  return _smPage('Liên hệ giữa các module','Mọi luồng đều quay quanh bản ghi lô hàng: module bên trái cấp dữ liệu đầu vào, module bên phải đọc/ghi kết quả.',s,3);
+}
+
+/* ═══ TRANG 4 — Quan hệ dữ liệu ═══ */
+function _smEnt(x,y,w,g,title,sub,fields){
+  const h=44+fields.length*16+10; let s=_smR(x,y,w,h,{fill:'#fff',stroke:_SM_C[g][0],rx:10,sw:1.5});
+  s+='<path d="M'+x+','+(y+30)+' L'+x+','+(y+10)+' Q'+x+','+y+' '+(x+10)+','+y+' L'+(x+w-10)+','+y+' Q'+(x+w)+','+y+' '+(x+w)+','+(y+10)+' L'+(x+w)+','+(y+30)+' Z" fill="'+_SM_C[g][0]+'"/>';
+  s+=_smT(x+12,y+20,title,{fs:13,b:1,fill:'#fff'});
+  if(sub)s+=_smT(x+w-12,y+20,sub,{fs:10,fill:'#fff',anchor:'end'});
+  fields.forEach(function(f,i){ const key=f.charAt(0)==='#'; const t=key?f.slice(1):f;
+    s+=_smT(x+12,y+50+i*16,t,{fs:10.8,b:key,fill:key?_SM_C[g][0]:'#374151'});
+    if(_smTw(t,10.8,key)>w-20)window._smWarn.push('ER '+title+': '+t);
+  });
+  return {s:s,h:h};
+}
+function _smP4(){
+  let s=''; const pos={};
+  const put=function(k,x,y,w,g,title,sub,fields){ const e=_smEnt(x,y,w,g,title,sub,fields); s+=e.s; pos[k]={x:x,y:y,w:w,h:e.h}; };
+  put('partners',30,100,330,'biz','partners','CRM',['#shortname — khóa liên kết (tên ngắn)','fullname · enName (tên tiếng Anh)','type — vai trò (shipper, carrier, NCC…)','pic — Sale phụ trách','email · MST · bankName / bankAcc']);
+  put('bk',30,266,330,'ops','booking_requests','Booking List',['#_id / reqNo — RQA0001','stage — request → booking → standby → confirm','shipper · carrier · vessel · vol','docNote · pushed (Push)']);
+  put('ves',30,408,330,'ops','vessels','Vessel tool',['#vessel + voy (không có ID riêng)','etd · eta · cutoff','trạng thái: delayed / approaching / closing']);
+  put('fx',30,528,330,'fin','fxRates','Finance',['#date','rate — USD bán ra (Vietcombank)','chốt vào lô khi gửi DN (roe)']);
+  // LOT
+  const lx=520, lw=540; let ly=100;
+  s+=_smR(lx,ly,lw,590,{fill:'#F8FBFF',stroke:'#1a4b8c',rx:12,sw:2.5});
+  s+='<path d="M'+lx+','+(ly+30)+' L'+lx+','+(ly+12)+' Q'+lx+','+ly+' '+(lx+12)+','+ly+' L'+(lx+lw-12)+','+ly+' Q'+(lx+lw)+','+ly+' '+(lx+lw)+','+(ly+12)+' L'+(lx+lw)+','+(ly+30)+' Z" fill="#1a4b8c"/>';
+  s+=_smT(lx+14,ly+21,'lots_xuat / lots_nhap — LÔ HÀNG',{fs:14,b:1,fill:'#fff'})+_smT(lx+lw-14,ly+21,'Shipment List',{fs:10.5,fill:'#fff',anchor:'end'});
+  ['#_id · jobNo — Job ID (XKA0137…)','status — Booking request … Confirm … Done / Cancel (xem sơ đồ 2)','shipper · consignee · carrier  →  partners','bookingNo hoặc bookings[] · mblNo · hblNo','vessel + voy · pol · pod · etd · eta','roe — tỷ giá (chốt khi gửi DN)  ←  fxRates','priceLocked · svcOrder[] · bkReqId  →  booking_requests','dnNo · dnByParty{party → số DN}'].forEach(function(f,i){
+    const key=f.charAt(0)==='#'; const t=key?f.slice(1):f;
+    s+=_smT(lx+14,ly+52+i*17,t,{fs:11,b:key,fill:key?'#1a4b8c':'#374151'});
+  });
+  // sub-box svcs
+  s+=_smR(lx+16,ly+196,lw-32,170,{fill:'#fff',stroke:'#1a4b8c',rx:8,sw:1.3,dash:'5 3'})+_smT(lx+28,ly+216,'svcs{ key → dịch vụ của lô }  (key = danh mục _config/services)',{fs:11.5,b:1,fill:'#1a4b8c'});
+  ['on · price · qty · cur · amount','vat (0% / 8% / 10%) · invoice (Yes / No / Waived)','party  →  partners  (đối tượng ra Debit Note)','cost · supplier  (giá vốn, nhà cung cấp — Costing)','apPaidStatus (unpaid / part / paid)','apCashTxId  →  cashTransactions  (phiếu chi đã ghi)'].forEach(function(t,i){ s+=_smT(lx+30,ly+238+i*20,'• '+t,{fs:11,fill:'#374151'}); });
+  [['bookingConts{ booking → containers[] }','Cont / Seal / trọng lượng theo từng booking'],['truckings[]','xe, tuyến, chi phí vận chuyển'],['comKb{ com[], kb[] }','hoa hồng / kickback, apPaidStatus từng dòng'],['vatInvoices[] · eventLog[]','hóa đơn VAT · lịch sử thao tác (audit)']].forEach(function(b,i){
+    const bx=lx+16+(i%2)*(lw/2-8), by=ly+384+Math.floor(i/2)*92;
+    s+=_smR(bx,by,lw/2-24,80,{fill:'#fff',stroke:'#1a4b8c',rx:8,sw:1.2,dash:'5 3'})+_smT(bx+12,by+24,b[0],{fs:11.5,b:1,fill:'#1a4b8c'});
+    _smWrap(b[1],lw/2-52,11,0).forEach(function(l,j){ s+=_smT(bx+12,by+44+j*15,l,{fs:11,fill:'#374151'}); });
+  });
+  // phải
+  put('pr',1250,100,320,'fin','paymentRequests','Payment Request',['#no — PRyymm-0001 (là docId)','source — ap | refund','partner · status (unpaid / paid / cancelled)','total · date · bank · remark','lines[]{ tt, lotId, svcKey, amt, … }']);
+  put('cash',1250,290,320,'fin','cashTransactions','Cash Book',['#_id','type — thu | chi · account · amount · currency','category (← _config/thuChiCategories)','lotRef{ lotId, tt, bookingNo }','partnerRef  →  partners','debtRef{ debtId, partner }','invoiceNo · netAmount · vatAmount']);
+  put('debt',1250,498,320,'fin','debtEntries','Debts',['#_id','partner  →  partners','type · amount · due','khoản công nợ nhập tay (ngoài lô)']);
+  // quan hệ trái
+  const col='#475569';
+  s+=_smArrow([[360,170],[520,170]],{col:col,both:1})+_smT(366,164,'shipper · party',{fs:10,fill:col});
+  s+=_smArrow([[360,340],[410,340],[410,252],[518,252]],{col:col,both:1})+_smT(366,334,'bkReqId',{fs:10,fill:col});
+  s+=_smArrow([[360,470],[435,470],[435,276],[518,276]],{col:col,both:1})+_smT(366,464,'vessel + voy',{fs:10,fill:col});
+  s+=_smArrow([[360,600],[460,600],[460,300],[518,300]],{col:col})+_smT(366,594,'roe',{fs:10,fill:col});
+  // quan hệ phải
+  s+=_smArrow([[1062,330],[1170,330],[1170,175],[1248,175]],{col:'#0F6E56',both:1})+_smT(1066,324,'lotId + svcKey',{fs:10,fill:'#0F6E56'});
+  s+=_smArrow([[1062,420],[1210,420],[1210,360],[1248,360]],{col:'#0F6E56',both:1})+_smT(1066,414,'lotRef · apCashTxId',{fs:10,fill:'#0F6E56'});
+  s+=_smArrow([[1410,pos.cash.y+pos.cash.h+2],[1410,pos.debt.y-2]],{col:'#0F6E56'})+_smLabel(1410,pos.cash.y+pos.cash.h+ (pos.debt.y-pos.cash.y-pos.cash.h)/2+4,'debtRef.debtId');
+  s+=_smT(1250,pos.debt.y+pos.debt.h+24,'partnerRef / partner của 3 collection trên → partners.shortname',{fs:10.5,fill:'#64748b',it:1});
+  // dưới: các nhóm còn lại
+  const B=[
+   ['biz','Kinh doanh (không ghi vào lô)',['ocean_rates — bảng giá cước (Sale Support)','quotes — báo giá (Quotation)','marketShippers · marketTransactions — Market data','_config/contracts · contractPartyA — hợp đồng dịch vụ','_config/cocoquote(+_saved) — Coconut tool']],
+   ['int','Người dùng & nhân sự',['users (email, role) · usernameMap · userDevices · profiles','leaves · holidays · payroll — liên kết bằng email','createdBy / updatedBy trên mọi bản ghi = email user','_config/permissions · securitySettings · leaveSettings']],
+   ['int','Công việc & ghi chú',['calendarTasks · personalCalendarTasks','personalNotes · _config/sharedNotes','Task Progress còn đọc etd / cutoff từ lô']],
+   ['data','Cấu hình dùng chung (_config/*)',['services — danh mục dịch vụ ↔ svcs[].key','banks ↔ cashTransactions.account · bank','thuChiCategories ↔ cashTransactions.category','cargoNames · portsIcds · warehouses — danh mục chọn khi tạo lô','refundSettings · openingBalances — Finance']],
+   ['data','Ghi chú kỹ thuật',['Lô xuất = lots_xuat, lô nhập = lots_nhap (colName(tt)) — cùng một engine','Ghi bằng fsSet = set merge: map lồng nhau được gộp, không ghi đè','Lớp audit (_audInstall) tự ghi eventLog khi ghi vào lô','Không có khóa ngoại ở Firestore: liên kết bằng tên/ID trong dữ liệu']]
+  ];
+  const bpos=[[30,722,490,160],[545,722,500,160],[1070,722,500,160],[30,900,610,170],[665,900,905,170]];
+  B.forEach(function(b,i){ const p=bpos[i]; s+=_smBox(p[0],p[1],p[2],p[3],b[0],b[1],b[2].map(function(t){return '• '+t;}),{fs:11,tfs:12.5}); });
+  return _smPage('Quan hệ giữa các phần dữ liệu (Firestore)','Mỗi khung là một collection (hoặc phần nhúng trong lô). Đường nối ghi tên trường dùng để liên kết.',s,4);
+}
+
+/* ═══ TRANG 5 — Ma trận Module × Collection ═══ */
+function _smP5(){
+  let s=''; const x0=330, cw=70, y0=215, rh=50, n=_SM_COLS.length;
+  s+=_smR(40,y0-6,x0-40+cw*n+6,_SM_MODS.length*rh+10,{fill:'#fafbfc',stroke:'#e2e8f0',rx:10,sw:1});
+  _SM_COLS.forEach(function(c,i){
+    const cx=x0+i*cw+cw/2;
+    c[1].split('\n').forEach(function(l,j,arr){ s+=_smT(cx,y0-44+j*13-(arr.length-1)*13,l,{fs:10.5,b:1,fill:'#334155',anchor:'middle'}); });
+    s+='<line x1="'+(x0+i*cw)+'" y1="'+(y0-6)+'" x2="'+(x0+i*cw)+'" y2="'+(y0+_SM_MODS.length*rh+4)+'" stroke="#eef1f5"/>';
+  });
+  const clr={R:['#DBEAFE','#1d4ed8'],W:['#FFEDD5','#c2410c'],RW:['#D1FAE5','#047857']};
+  _SM_MODS.forEach(function(m,r){
+    const y=y0+r*rh;
+    s+='<line x1="40" y1="'+y+'" x2="'+(x0+cw*n)+'" y2="'+y+'" stroke="#e8edf3"/>';
+    s+=_smR(48,y+8,8,rh-16,{fill:_SM_C[m.g][0],rx:3})+_smT(66,y+rh/2+5,m.n,{fs:12.5,b:1,fill:'#0f172a'});
+    _SM_COLS.forEach(function(c,i){ const v=m.rw[c[0]]; if(!v)return;
+      s+=_smR(x0+i*cw+10,y+9,cw-20,rh-18,{fill:clr[v][0],rx:6})+_smT(x0+i*cw+cw/2,y+rh/2+4.5,v,{fs:12,b:1,fill:clr[v][1],anchor:'middle'});
+    });
+  });
+  const ly=y0+_SM_MODS.length*rh+34;
+  [['R','Chỉ đọc'],['W','Chỉ ghi'],['RW','Đọc và ghi']].forEach(function(l,i){
+    s+=_smR(40+i*190,ly-14,44,22,{fill:clr[l[0]][0],rx:6})+_smT(62+i*190,ly+2,l[0],{fs:12,b:1,fill:clr[l[0]][1],anchor:'middle'})+_smT(92+i*190,ly+2,l[1],{fs:12,fill:'#374151'});
+  });
+  s+=_smT(640,ly+2,'Màu thanh bên trái tên module = nhóm (xanh dương: vận hành · xanh lá: tài chính · cam: kinh doanh · tím: nội bộ).',{fs:11,fill:'#64748b'});
+  _smWrap('Cách đọc: cột "Lô hàng" kín nhất → mọi module đều xoay quanh lô. Finance là nơi ghi chính của các collection tài chính và ghi ngược vào lô (trạng thái thanh toán dịch vụ); Shipment List chỉ ghi Sổ quỹ khi thanh toán dịch vụ ngay trong lô. Dashboard, Job Report, Vessel tool (đối với lô) chỉ đọc. Ma trận dựa trên rà soát mã nguồn — mức "đọc/ghi" là theo chức năng chính của từng module.',1500,11.5,0).forEach(function(l,i){ s+=_smT(40,ly+36+i*16,l,{fs:11.5,fill:'#374151'}); });
+  return _smPage('Ma trận Module × Dữ liệu','Module nào đọc (R) hoặc ghi (W) collection nào. Dùng để biết sửa một collection thì ảnh hưởng tới những module nào.',s,5);
+}
+
+/* ═══ TRANG 6-8 — Chi tiết ═══ */
+function _smRwText(m){
+  const nm={lots:'lots_xuat / lots_nhap',partners:'partners',bk:'booking_requests',ves:'vessels',fx:'fxRates',pr:'paymentRequests',debt:'debtEntries',cash:'cashTransactions',pay:'payroll',leave:'leaves / holidays',ocean:'ocean_rates',quote:'quotes',market:'marketShippers / marketTransactions',cal:'calendarTasks',pers:'personalNotes / personalCalendarTasks',users:'users / usernameMap / userDevices / profiles',cfg:'_config/*'};
+  const a=[],b=[],c=[]; Object.keys(m.rw).forEach(function(k){ const v=m.rw[k]; (v==='RW'?a:(v==='W'?b:c)).push(nm[k]); });
+  return (a.length?'Đọc & ghi: '+a.join(', ')+'.  ':'')+(b.length?'Chỉ ghi: '+b.join(', ')+'.  ':'')+(c.length?'Chỉ đọc: '+c.join(', ')+'.':'');
+}
+function _smCard(x,y,w,h,m){
+  const col=_SM_C[m.g][0]; let s=_smR(x,y,w,h,{fill:'#fff',stroke:col,rx:10,sw:1.4});
+  s+='<path d="M'+x+','+(y+34)+' L'+x+','+(y+10)+' Q'+x+','+y+' '+(x+10)+','+y+' L'+(x+w-10)+','+y+' Q'+(x+w)+','+y+' '+(x+w)+','+(y+10)+' L'+(x+w)+','+(y+34)+' Z" fill="'+col+'"/>';
+  s+=_smT(x+14,y+23,m.n,{fs:14,b:1,fill:'#fff'})+_smT(x+w-14,y+23,_SM_GN[m.g],{fs:10.5,fill:'#fff',anchor:'end'});
+  let cy=y+58;
+  [['Chức năng',m.f],['Liên kết với module khác',m.l],['Đọc / ghi dữ liệu',_smRwText(m)],['Ghi chú kỹ thuật',m.k]].forEach(function(sec){
+    s+=_smT(x+14,cy,sec[0],{fs:12.5,b:1,fill:col}); cy+=18;
+    _smWrap(sec[1],w-28,13,0).forEach(function(l){ s+=_smT(x+14,cy,l,{fs:13,fill:'#1f2937'}); cy+=18; });
+    cy+=9;
+  });
+  if(cy>y+h+1)window._smWarn.push('Card '+m.n+' (tràn '+Math.round(cy-y-h)+'px)');
+  return s;
+}
+function _smP6(){ let s=''; _SM_MODS.slice(0,6).forEach(function(m,i){ s+=_smCard(40+(i%2)*775,100+Math.floor(i/2)*336,745,322,m); });
+  return _smPage('Chi tiết từng module (1/3)','Chức năng, liên kết, dữ liệu đọc/ghi và ghi chú kỹ thuật.',s,6); }
+function _smP7(){ let s=''; _SM_MODS.slice(6,12).forEach(function(m,i){ s+=_smCard(40+(i%2)*775,100+Math.floor(i/2)*336,745,322,m); });
+  return _smPage('Chi tiết từng module (2/3)','Chức năng, liên kết, dữ liệu đọc/ghi và ghi chú kỹ thuật.',s,7); }
+function _smP8(){
+  let s=''; _SM_MODS.slice(12).forEach(function(m,i){ s+=_smCard(40+i*775,100,745,322,m); });
+  s+=_smPanel(40,452,1520,330,'ext','CLOUD FUNCTIONS (region asia-southeast1) — chỉ chạy khi người dùng bấm nút');
+  _SM_FN.forEach(function(f,i){ const x=56+(i%2)*760, y=486+Math.floor(i/2)*56;
+    s+=_smT(x,y+14,f[0],{fs:12.5,b:1,fill:'#475569'});
+    _smWrap(f[1],590,12.5,0).forEach(function(l,j){ s+=_smT(x+160,y+14+j*16,l,{fs:12.5,fill:'#374151'}); });
+  });
+  s+=_smPanel(40,802,1520,284,'data','NGUYÊN TẮC KỸ THUẬT CHUNG');
+  ['App là một file index.html (JavaScript thuần + Firebase compat). Dữ liệu realtime: onSnapshot đổ vào biến cache.*; giao diện đọc từ cache.',
+   'Ghi bằng fsSet(collection, id, data) = set có merge: map lồng nhau được gộp, không ghi đè cả khối. Lớp audit tự ghi History cho mọi thay đổi trên lô.',
+   'Lô xuất và lô nhập dùng chung một engine (colName(tt) chọn lots_xuat / lots_nhap).',
+   'Thông tin đăng nhập eport và khóa AI nằm ở Secret Manager do người dùng đặt; app không lưu mật khẩu.',
+   'Phân quyền hai lớp: can(quyền) trong từng nút/tab và "Truy cập module" khi goTab; Firestore Rules chặn thêm ở phía máy chủ.',
+   'Triển khai: chỉ đưa index.html lên GitHub Pages rồi Ctrl+F5; chỉ firebase deploy khi đổi Cloud Functions hoặc Rules.'].forEach(function(t,i){
+    _smWrap('• '+t,1480,12.5,0).forEach(function(l,j){ s+=_smT(56,866+i*34+j*16,l,{fs:12.5,fill:'#374151'}); });
+  });
+  return _smPage('Chi tiết từng module (3/3) · Cloud Functions · Nguyên tắc chung','Hai module còn lại, các hàm chạy trên Firebase và những quy ước chung của app.',s,8);
+}
+
+/* ═══ Giao diện trong Cài đặt + xuất PNG/PDF ═══ */
+var _SM_TABS=['Tổng quan','Luồng nghiệp vụ','Liên hệ module','Quan hệ dữ liệu','Ma trận module × dữ liệu','Chi tiết 1/3','Chi tiết 2/3','Chi tiết 3/3 + Functions'];
+function _sysMapSvgs(){ window._smWarn=[]; return [_smP1(),_smP2(),_smP3(),_smP4(),_smP5(),_smP6(),_smP7(),_smP8()]; }
+function _sysMapBoxHtml(){
+  return '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:.6rem">8 trang sơ đồ: module, luồng nghiệp vụ, liên hệ giữa module, quan hệ giữa các phần dữ liệu (Firestore), ma trận module × dữ liệu và chi tiết từng module. Xuất PNG (trang đang xem) hoặc PDF (cả 8 trang).</div><div id="sysMapRoot">'+((window._settingsOpen&&window._settingsOpen.sysmap)?_sysMapInner():'')+'</div>';
+}
+function _sysMapInner(){
+  const i=window._smIdx||0, zoom=!!window._smZoom, svgs=_sysMapSvgs();
+  let h='<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:.6rem;align-items:center">';
+  _SM_TABS.forEach(function(t,k){ h+='<button class="btn sm'+(k===i?' pri':'')+'" onclick="_sysMapGo('+k+')">'+(k+1)+'. '+t+'</button>'; });
+  h+='<span style="flex:1"></span><button class="btn sm" onclick="_sysMapZoomToggle()"><i class="ti ti-zoom-'+(zoom?'out':'in')+'"></i> '+(zoom?'Vừa khung':'Cỡ thật')+'</button>'
+    +'<button class="btn sm" onclick="_sysMapPng()"><i class="ti ti-photo-down"></i> Xuất PNG</button>'
+    +'<button class="btn sm pri" onclick="_sysMapPdf()"><i class="ti ti-file-type-pdf"></i> Xuất PDF (8 trang)</button></div>'
+    +'<div style="overflow:auto;border:1px solid var(--border-light);border-radius:8px;background:#fff;max-height:78vh"><div style="'+(zoom?'width:'+_SM_W+'px':'width:100%')+'" id="sysMapSvgWrap">'+svgs[i].replace('width="'+_SM_W+'" height="'+_SM_H+'"','width="100%" style="display:block;height:auto"')+'</div></div>';
+  return h;
+}
+function _sysMapRender(){ const r=g('sysMapRoot'); if(r)r.innerHTML=_sysMapInner(); }
+function _sysMapGo(i){ window._smIdx=i; _sysMapRender(); }
+function _sysMapZoomToggle(){ window._smZoom=!window._smZoom; _sysMapRender(); }
+function _smToCanvas(svg,scale){
+  return new Promise(function(res,rej){
+    const img=new Image(), url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}));
+    img.onload=function(){ const c=document.createElement('canvas'); c.width=Math.round(_SM_W*scale); c.height=Math.round(_SM_H*scale);
+      const x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(url); res(c); };
+    img.onerror=function(){ URL.revokeObjectURL(url); rej(new Error('Không dựng được ảnh từ sơ đồ')); };
+    img.src=url;
+  });
+}
+function _smDownload(blob,name){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},800); }
+async function _sysMapPng(){
+  try{
+    setLoading(true,'Đang tạo ảnh...');
+    const i=window._smIdx||0, c=await _smToCanvas(_sysMapSvgs()[i],2);
+    await new Promise(function(res){ c.toBlob(function(b){ _smDownload(b,'COCOSEA_So_do_'+(i+1)+'.png'); res(); },'image/png'); });
+    toast('Đã xuất ảnh PNG trang '+(i+1));
+  }catch(e){ toast('Lỗi xuất PNG: '+e.message,'error'); }
+  setLoading(false);
+}
+function _sysMapPdf(){
+  setLoading(true,'Đang tạo PDF 8 trang...');
+  _loadJsPdf(async function(){
+    try{
+      const doc=new window.jspdf.jsPDF({unit:'pt',format:'a4',orientation:'landscape'});
+      const pw=doc.internal.pageSize.getWidth(), ph=doc.internal.pageSize.getHeight(), svgs=_sysMapSvgs();
+      for(let i=0;i<svgs.length;i++){
+        const c=await _smToCanvas(svgs[i],2);
+        if(i>0)doc.addPage('a4','landscape');
+        doc.addImage(c.toDataURL('image/jpeg',0.93),'JPEG',0,0,pw,ph,undefined,'FAST');
+      }
+      doc.save('COCOSEA_So_do_he_thong.pdf');
+      toast('Đã xuất PDF sơ đồ hệ thống (8 trang)');
+    }catch(e){ toast('Lỗi xuất PDF: '+e.message,'error'); console.error(e); }
+    setLoading(false);
+  });
+}
+Object.assign(window,{_sysMapBoxHtml:_sysMapBoxHtml,_sysMapRender:_sysMapRender,_sysMapGo:_sysMapGo,_sysMapZoomToggle:_sysMapZoomToggle,_sysMapPng:_sysMapPng,_sysMapPdf:_sysMapPdf,_sysMapSvgs:_sysMapSvgs});
+
 
 function _warehouseSettingsHtml(){
   const open=window._settingsOpen&&window._settingsOpen.warehouse;
